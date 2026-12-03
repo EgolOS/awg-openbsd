@@ -26,6 +26,11 @@ __pycache__/
 /awgctl
 /sbin/awgctl/awgctl
 /sbin/awgctl/obj/
+# A build run from the checkout root writes its object directory here. Without
+# this line those outputs are untracked-but-visible and the next `git add` sweeps
+# them into a commit — the same class of defect as the tracked sbin/awgctl/obj
+# artifacts called out in docs/SHIP-LIST.md.
+/obj/
 manifest.kv
 # R6-N1 lock artifacts: the lock generation directory (gen-<N>) and its CAS
 # slot are runtime state next to $LOCKFILE, not sources.

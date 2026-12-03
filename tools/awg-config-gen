@@ -1,0 +1,2028 @@
+#!/usr/bin/env python3
+"""awg-config-gen — generate AmneziaWG client configs and matching server commands.
+
+Standard library only. Three subcommands:
+
+  new     generate a server + client pair
+  peer    add a client to an existing server manifest
+  check   validate a generated (or hand-written) config file
+
+Why this tool exists: hand-written AWG configs drift, and a field the client
+does not accept makes the official AmneziaWG app refuse the file with no
+useful message. The field set, the value grammar and the ordering below are
+derived from primary sources and recorded in docs/AWG-CONFIG-GEN.md.
+
+Secrets: private keys, PSKs and header-protection keys are written to 0600
+files and never printed to stdout. The manifest JSON on stdout carries public
+keys, file hashes and the server command lines only.
+"""
+
+import argparse
+import base64
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import sys
+
+TOOL_VERSION = "1"
+
+# --------------------------------------------------------------------------
+# X25519 (RFC 7748) with the WireGuard clamping rules, pure stdlib.
+# --------------------------------------------------------------------------
+
+_P = 2 ** 255 - 19
+_U = 9
+
+
+def _decode_scalar(k):
+    """WireGuard/X25519 private key clamping: h[0] &= 248, h[31] &= 127,
+    h[31] |= 64. The clamping is what makes a random 32 bytes a valid scalar."""
+    k = bytearray(k)
+    k[0] &= 248
+    k[31] &= 127
+    k[31] |= 64
+    return sum(b << (8 * i) for i, b in enumerate(k))
+
+
+def _decode_u(u):
+    u = bytearray(u)
+    u[31] &= 127
+    return sum(b << (8 * i) for i, b in enumerate(u))
+
+
+def _encode_scalar(n):
+    return bytes((n >> (8 * i)) & 0xFF for i in range(32))
+
+
+def _cswap(swap, x2, x3):
+    dummy = swap * (x2 - x3)
+    return x2 - dummy, x3 + dummy
+
+
+def x25519(scalar_bytes, u_bytes):
+    """Scalar multiplication, RFC 7748 section 5, transcribed line for line.
+
+    Three details here are easy to get subtly wrong and all three were caught
+    by the RFC's own test vectors rather than by reading the code:
+
+    * the cumulative `swap` (the first conditional swap of an iteration uses
+      k_{t+1} XOR k_t, not k_t);
+    * `z_2 = E * (AA + a24 * E)`, which is not E*(AA-BB+2*a24);
+    * the second conditional swap is OUTSIDE the loop, not the last step
+      inside it. With it inside the loop the ladder is still self-consistent
+      (each side derives the same wrong value from the same inputs), so an
+      ECDH round-trip test passes while every public key is wrong and no
+      real peer will ever accept it. Only a known-answer test catches this.
+    """
+    k = _decode_scalar(scalar_bytes)
+    x1 = _decode_u(u_bytes)
+    x2, z2, x3, z3 = 1, 0, x1, 1
+    a24 = 121665
+    swap = 0
+    for t in range(254, -1, -1):
+        k_t = (k >> t) & 1
+        swap ^= k_t
+        x2, x3 = _cswap(swap, x2, x3)
+        z2, z3 = _cswap(swap, z2, z3)
+        swap = k_t
+        a = (x2 + z2) % _P
+        aa = a * a % _P
+        b = (x2 - z2) % _P
+        bb = b * b % _P
+        e = (aa - bb) % _P
+        c = (x3 + z3) % _P
+        d = (x3 - z3) % _P
+        da = d * a % _P
+        cb = c * b % _P
+        x3 = (da + cb) % _P
+        x3 = x3 * x3 % _P
+        z3 = (da - cb) % _P
+        z3 = z3 * z3 % _P
+        z3 = z3 * x1 % _P
+        x2 = aa * bb % _P
+        z2 = e * ((aa + a24 * e) % _P) % _P
+    x2, x3 = _cswap(swap, x2, x3)
+    z2, z3 = _cswap(swap, z2, z3)
+    return _encode_scalar(x2 * pow(z2, _P - 2, _P) % _P)
+
+
+def public_key(private32):
+    """Public key bytes for a 32-byte private key (clamped inside)."""
+    return x25519(private32, _U.to_bytes(1, "little") + b"\x00" * 31)
+
+
+def b64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+# awg-quick's own rule (sbin/awg-quick: PrivateKey shape check) is the same.
+
+
+class KeySource:
+    """Deterministic key material for a seed, OS entropy otherwise.
+
+    A seed is expanded with SHA-512 in counter mode rather than random.Random:
+    the output must stay byte-identical across Python versions, and the MT
+    stream is not guaranteed to be.
+    """
+
+    def __init__(self, seed=None):
+        self.seeded = seed is not None
+        # Set by `peer`: the server keypair already exists in the config on
+        # disk, so a new --seed must never mint a second one. Without this the
+        # server half and the manifest would disagree and every later `peer`
+        # call would refuse the tunnel it just wrote to.
+        self.fixed_server_private = None
+        self._base = (hashlib.sha256(("awg-config-gen:" + seed).encode("utf-8")).digest()
+                      if seed is not None else os.urandom(32))
+        self._counter = 0
+
+    def bytes(self, label):
+        if self.seeded:
+            self._counter += 1
+            # SHA-256 in counter mode: exactly 32 bytes, and stable across
+            # Python versions in a way random.Random()'s stream is not.
+            return hashlib.sha256(
+                self._base + label.encode("utf-8") + self._counter.to_bytes(8, "big")
+            ).digest()
+        return os.urandom(32)
+
+    def private_key(self, label):
+        return self.bytes(label + ":priv")
+
+    def random_key(self, label):
+        """PSK and header-protection keys: 32 random bytes, no clamping."""
+        return self.bytes(label + ":key")
+
+
+# --------------------------------------------------------------------------
+# Field model
+# --------------------------------------------------------------------------
+# Every AWG field the official client can carry, with the grammar the client
+# and the kernel accept. `kind` drives validation and rendering:
+#   uint   decimal scalar
+#   range  "lo" or "lo-hi"
+#   bool   on/off
+#   ispec  packet-template string "<b 0x..><r 16><t>"
+#   key    44-char base64
+# `awg` marks the keys the official app recognises in a client config
+# (amnezia-client dev: client/core/utils/constants/configKeys.h awgProtocolKeys()).
+
+UINT = "uint"
+RANGE = "range"
+BOOL = "bool"
+ISPEC = "ispec"
+KEY = "key"
+
+# name, section, kind, max (uint/range upper bound), recognised-by-app.
+# The maxima are the tightest of three independent limits, so a generated file
+# can never be refused for a value the app or the kernel rejects:
+#   kernel   src/if_awg.h: AWG_MAX_PADDING 1280 (S1-S4), AWG_MAX_JUNK 64 (Jc),
+#            AWG_MAX_JUNK_SIZE 1500 (Jmin/Jmax)
+#   ifconfig sbin/ifconfig/ifconfig_awg.patch: strtonum 0..65535 for awgjc/awgs*,
+#            parseawgrange 4294967295 (H), 65535 (CPA and the timers),
+#            43200 (awgpka)
+#   app      amnezia-client protocolConstants.h: initPacketJunkSizeMax 150 (S1),
+#            responsePacketJunkSizeMax 150 (S2), cookieReplyPacketJunkSizeMax 64
+#            (S3), junkPacketSizeMin 12 (every junk size)
+FIELDS = [
+    ("Jc", "Interface", UINT, 64, True),
+    ("Jmin", "Interface", UINT, 1500, True),
+    ("Jmax", "Interface", UINT, 1500, True),
+    ("S1", "Interface", UINT, 150, True),
+    ("S2", "Interface", UINT, 150, True),
+    ("S3", "Interface", UINT, 64, True),
+    ("S4", "Interface", UINT, 1280, True),
+    ("H1", "Interface", RANGE, 4294967295, True),
+    ("H2", "Interface", RANGE, 4294967295, True),
+    ("H3", "Interface", RANGE, 4294967295, True),
+    ("H4", "Interface", RANGE, 4294967295, True),
+    ("I1", "Interface", ISPEC, None, True),
+    ("I2", "Interface", ISPEC, None, True),
+    ("I3", "Interface", ISPEC, None, True),
+    ("I4", "Interface", ISPEC, None, True),
+    ("I5", "Interface", ISPEC, None, True),
+    ("HeaderProtectionKey", "Interface", KEY, None, True),
+    ("ContentPaddingAddition", "Interface", RANGE, 65535, True),
+    ("RekeyAfterTime", "Interface", RANGE, 65535, True),
+    ("RekeyTimeout", "Interface", RANGE, 65535, True),
+    ("RejectAfterTime", "Interface", RANGE, 65535, True),
+    ("KeepaliveTimeout", "Interface", RANGE, 65535, True),
+    ("MaxHandshakeAttempts", "Interface", RANGE, 65535, True),
+    ("RandomTrailers", "Interface", BOOL, None, True),
+    ("DisableCookies", "Interface", BOOL, None, True),
+    # Peer section
+    ("PublicKey", "Peer", KEY, None, True),
+    ("PresharedKey", "Peer", KEY, None, True),
+    ("Endpoint", "Peer", "endpoint", None, True),
+    ("AllowedIPs", "Peer", "cidrlist", None, True),
+    ("PersistentKeepalive", "Peer", RANGE, 43200, True),
+    # Interface keys that are not AWG-specific
+    ("PrivateKey", "Interface", KEY, None, True),
+    ("Address", "Interface", "cidrlist", None, True),
+    ("DNS", "Interface", "iplist", None, True),
+    ("ListenPort", "Interface", UINT, 65535, True),
+    ("MTU", "Interface", UINT, 9000, True),
+]
+
+FIELD_BY_NAME = {name.lower(): (name, section, kind, maximum, app)
+                 for name, section, kind, maximum, app in FIELDS}
+
+# Lower bounds the app enforces in its own form (protocolConstants.h
+# junkPacketSizeMin = 12). The kernel only needs 12 once a header-protection
+# key is set, because it steals the nonce from the padding; the app refuses the
+# value either way, so the stricter limit wins.
+FIELD_MIN = {"S1": 12, "S2": 12, "S3": 12, "S4": 12}
+
+# The 3.1-only fields. A config carrying any of them is a 3.1 config; the
+# official app has no Version key (see docs/AWG-CONFIG-GEN.md).
+FIELDS_31 = ["S3", "S4", "HeaderProtectionKey", "ContentPaddingAddition",
+             "RekeyAfterTime", "RekeyTimeout", "RejectAfterTime",
+             "KeepaliveTimeout", "MaxHandshakeAttempts", "RandomTrailers",
+             "DisableCookies"]
+
+# The nine fields the client requires whenever AWG parameters are present
+# (amnezia-client: WireguardConfig.kt validateProtocolExtensionParameters(),
+# platforms/ios/WGConfig.swift settings).
+FIELDS_REQUIRED = ["Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4"]
+
+# Profile -> AWG fields emitted in [Interface].
+PROFILES = {
+    # The set every AmneziaWG client accepts, including the pre-3.1 ones.
+    "minimal": ["Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4"],
+    # Same field set, named for the pre-3.1 protocol; PSK is the point of it.
+    "legacy": ["Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4"],
+    # 3.1 with the core obfuscation set: S3/S4, H ranges, header protection.
+    "3.1-core": ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
+                 "H1", "H2", "H3", "H4", "HeaderProtectionKey"],
+    # The whole 3.1 set, conservative values (cookies stay enabled).
+    "3.1-full": ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
+                 "H1", "H2", "H3", "H4", "I1",
+                 "HeaderProtectionKey", "ContentPaddingAddition",
+                 "RekeyAfterTime", "RekeyTimeout", "RejectAfterTime",
+                 "KeepaliveTimeout", "MaxHandshakeAttempts", "RandomTrailers"],
+    # Every knob on. Values follow the official Amnezia defaults so a third
+    # party gets the same shape the vendor's own installer produces.
+    "max": ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
+            "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5",
+            "HeaderProtectionKey", "ContentPaddingAddition",
+            "RekeyAfterTime", "RekeyTimeout", "RejectAfterTime",
+            "KeepaliveTimeout", "MaxHandshakeAttempts", "RandomTrailers",
+            "DisableCookies"],
+}
+PROFILE_ORDER = ["minimal", "legacy", "3.1-core", "3.1-full", "max"]
+DEFAULT_PROFILE = "minimal"
+
+# Defaults per profile. docs/AWG-CONFIG-GEN.md, section "Which knobs are
+# load-bearing", groups every field into three classes: header format (changes
+# the bytes on the wire, both ends must agree), traffic shape (junk packets,
+# padding and trailers — the tunnel works without them matching, but the
+# fingerprint changes), and local timing/policy (safe to differ per peer).
+# Nothing here is cosmetic: the middle class is what a DPI observer looks at.
+BASE_DEFAULTS = {"Jc": "4", "Jmin": "10", "Jmax": "50", "S1": "26", "S2": "33"}
+
+PROFILE_DEFAULTS = {
+    "minimal": dict(BASE_DEFAULTS, H1="1737146616", H2="705704376",
+                    H3="391058102", H4="2103979647"),
+    "legacy": dict(BASE_DEFAULTS, H1="1737146616", H2="705704376",
+                   H3="391058102", H4="2103979647"),
+    "3.1-core": dict(BASE_DEFAULTS, S3="18", S4="24",
+                     H1="1737146616-1737146716", H2="705704376-705704476",
+                     H3="391058102-391058202", H4="2103979647-2103979747"),
+    "3.1-full": dict(BASE_DEFAULTS, S3="18", S4="24",
+                     H1="1737146616-1737146716", H2="705704376-705704476",
+                     H3="391058102-391058202", H4="2103979647-2103979747",
+                     I1="<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>",
+                     ContentPaddingAddition="0-32",
+                     RekeyAfterTime="100-120", RekeyTimeout="3-7",
+                     RejectAfterTime="150-180", KeepaliveTimeout="5-15",
+                     MaxHandshakeAttempts="15-20", RandomTrailers="on"),
+    "max": dict(BASE_DEFAULTS, S3="18", S4="24",
+                H1="1737146616-1737146716", H2="705704376-705704476",
+                H3="391058102-391058202", H4="2103979647-2103979747",
+                I1="<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>",
+                I2="<b 0x0f000001000100000000000000002c000001>",
+                I3="<r 4><t>",
+                I4="<rc 6><rd 3>",
+                I5="<b 0x00040001><rd 4>",
+                ContentPaddingAddition="10-100",
+                RekeyAfterTime="100-120", RekeyTimeout="3-7",
+                RejectAfterTime="150-180", KeepaliveTimeout="5-15",
+                MaxHandshakeAttempts="15-20",
+                RandomTrailers="on", DisableCookies="on"),
+}
+
+# PersistentKeepalive: single value below 3.1, a range from 3.1-full up
+# (the official default is 25-35).
+PROFILE_KEEPALIVE = {"minimal": "25", "legacy": "25", "3.1-core": "25",
+                     "3.1-full": "25-35", "max": "25-35"}
+
+# The single shared resolver. Never derived from the peer subnet: every
+# generated client file carries this same address unless --dns says otherwise.
+DEFAULT_DNS = "10.8.0.1"
+
+# WireGuard/AWG framing outside the tunnel MTU: 20 IP + 8 UDP + 4 type +
+# 12 receiver index + 4 counter + 16 tag + 16 tag = 80 bytes on a 1500 path,
+# which is where the repo's 1420 tunnel MTU comes from (README.md).
+WG_WIRE_OVERHEAD = 80
+# RandomTrailers appends a random tail to data packets; the size is not
+# configurable, so budget a conservative ceiling for it.
+TRAILER_BUDGET = 64
+
+RANGE_RE = re.compile(r"^(\d+)(?:-(\d+))?$")
+ISPEC_TAG_RE = re.compile(r"^<\s*([a-z]{1,2})(?:\s+(\S+))?\s*>$")
+# The tag sets are NOT the same on both ends, and the difference is the reason
+# a template can import on one side and be refused on the other:
+#   kernel   src/if_awg.c awg_ispec_parse: b, c, t, r, rc, rd
+#   app      amneziawg-go device/obf.go obfBuilders: b, t, r, rc, rd, d, ds, dz
+# Anything outside the intersection is legal for exactly one endpoint, so the
+# generator only ever *emits* the intersection and warns about the rest.
+ISPEC_TAGS_KERNEL = {"b", "c", "t", "r", "rc", "rd"}
+ISPEC_TAGS_APP = {"b", "t", "r", "rc", "rd", "d", "ds", "dz"}
+ISPEC_TAGS = ISPEC_TAGS_KERNEL & ISPEC_TAGS_APP
+ISPEC_TAGS_SERVER_ONLY = ISPEC_TAGS_KERNEL - ISPEC_TAGS_APP
+ISPEC_TAGS_APP_ONLY = ISPEC_TAGS_APP - ISPEC_TAGS_KERNEL
+
+
+class GenError(Exception):
+    """A refusal the operator has to act on; exit code 1."""
+
+
+# Stands in for a key value anywhere a manifest or report is printed.
+SECRET_MARKER = "<set, not printed>"
+
+
+def parse_range(value, maximum, name):
+    m = RANGE_RE.match(str(value))
+    if not m:
+        raise GenError("%s: %r is not a number or a lo-hi range" % (name, value))
+    lo = int(m.group(1))
+    hi = int(m.group(2)) if m.group(2) is not None else lo
+    if hi < lo:
+        raise GenError("%s: range %s is inverted (low must be <= high)" % (name, value))
+    if hi > maximum:
+        raise GenError("%s: range %s exceeds the maximum %d" % (name, value, maximum))
+    return lo, hi
+
+
+def check_key(value, name):
+    if not KEY_RE.match(value or ""):
+        raise GenError("%s: %r is not a 44-character base64 key" % (name, value))
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except Exception:
+        raise GenError("%s: %r is not valid base64" % (name, value))
+    if len(raw) != 32:
+        raise GenError("%s: decodes to %d bytes, expected 32" % (name, len(raw)))
+    return raw
+
+
+def ispec_tags_in(value):
+    """The tag keys a template uses, in order of first appearance."""
+    found = []
+    rest = value or ""
+    while True:
+        start = rest.find("<")
+        if start == -1:
+            return found
+        end = rest.find(">", start)
+        if end == -1:
+            return found
+        parts = rest[start + 1:end].split()
+        if parts and parts[0] not in found:
+            found.append(parts[0])
+        rest = rest[end + 1:]
+
+
+def ispec_warnings(name, value):
+    """Tags a template uses that only one of the two endpoints understands."""
+    out = []
+    for key in ispec_tags_in(value):
+        if key in ISPEC_TAGS_SERVER_ONLY:
+            out.append("%s: <%s> is accepted by the awg-openbsd kernel but not by "
+                       "amneziawg-go (device/obf.go obfBuilders); the official app "
+                       "refuses the template -- drop it or move it to the server side"
+                       % (name, key))
+        elif key in ISPEC_TAGS_APP_ONLY:
+            out.append("%s: <%s> is an amneziawg-go tag with no kernel equivalent "
+                       "(src/if_awg.c awg_ispec_parse); this server refuses it"
+                       % (name, key))
+    return out
+
+
+def check_ispec(value, name):
+    """Packet-template grammar shared by the kernel (src/if_awg.c
+    awg_ispec_parse) and amneziawg-go (device/obf.go newObfChain)."""
+    if not value:
+        raise GenError("%s: empty packet template" % name)
+    if len(value) >= 8192:
+        raise GenError("%s: template is 8192 characters or more" % name)
+    rest = value
+    total = 0
+    while True:
+        start = rest.find("<")
+        if start == -1:
+            break
+        end = rest.find(">", start)
+        if end == -1:
+            raise GenError("%s: missing '>' in %r" % (name, value))
+        tag = rest[start + 1:end].strip()
+        parts = tag.split()
+        if not parts:
+            raise GenError("%s: empty tag in %r" % (name, value))
+        key, val = parts[0], (parts[1] if len(parts) > 1 else "")
+        if key not in (ISPEC_TAGS_KERNEL | ISPEC_TAGS_APP):
+            raise GenError("%s: unknown tag <%s>" % (name, key))
+        if key == "b":
+            hexval = val[2:] if val[:2].lower() == "0x" else val
+            if not hexval or len(hexval) % 2 or any(c not in "0123456789abcdefABCDEF"
+                                                    for c in hexval):
+                raise GenError("%s: <b %s> is not an even number of hex digits"
+                               % (name, val))
+            total += len(hexval) // 2
+        elif key in ("r", "rc", "rd"):
+            if not val.isdigit():
+                raise GenError("%s: <%s %s> needs a byte count" % (name, key, val))
+            total += int(val)
+        if total > 65535:
+            raise GenError("%s: template expands past 65535 bytes" % name)
+        rest = rest[end + 1:]
+    return value
+
+
+def uint_error(name, value, maximum):
+    """None when `value` is a number inside the field's documented bounds."""
+    if not str(value).isdigit():
+        return "%s: %r is not a number" % (name, value)
+    minimum = FIELD_MIN.get(name, 0)
+    if int(value) < minimum or int(value) > maximum:
+        return "%s: %r is outside %d..%d" % (name, value, minimum, maximum)
+    return None
+
+
+def split_list(value):
+    return [v.strip() for v in re.split(r"[,\s]+", value or "") if v.strip()]
+
+
+# --------------------------------------------------------------------------
+# Address allocation
+# --------------------------------------------------------------------------
+
+def parse_subnet(text):
+    try:
+        net = ipaddress.ip_network(text, strict=True)
+    except ValueError as exc:
+        raise GenError("bad subnet %r: %s" % (text, exc))
+    if net.num_addresses < 4:
+        raise GenError("subnet %s is too small to host a tunnel" % net)
+    return net
+
+
+def parse_exclude(text):
+    """An exclusion may be a host route: `--exclude 10.0.0.7/32' is the point.
+
+    parse_subnet's minimum size is a tunnel rule, not a rule about prefixes a
+    tunnel must stay out of.
+    """
+    try:
+        return ipaddress.ip_network(text, strict=True)
+    except ValueError as exc:
+        raise GenError("bad exclusion %r: %s" % (text, exc))
+
+
+def resolve_endpoint(value, port):
+    """Return `host:port` for the client's Endpoint line.
+
+    A host with no port is the quietest failure this tool can produce: the file
+    imports cleanly, the tunnel starts, and nothing ever handshakes, because
+    the client dials the default port instead of the one the server listens
+    on. So the port is never optional in the output -- either the operator
+    spelled it in --endpoint, or --port is appended here.
+    """
+    text = str(value).strip()
+    if not text:
+        raise GenError("--endpoint must not be empty")
+    if not 1 <= int(port) <= 65535:
+        raise GenError("--port must be 1..65535")
+    if text.startswith("["):
+        m = re.match(r"^\[([0-9A-Fa-f:.]+)\](?::(\d+))?$", text)
+        if not m:
+            raise GenError("--endpoint %r is not a valid [IPv6] or [IPv6]:port" % value)
+        return "[%s]:%s" % (m.group(1), m.group(2) or port)
+    if text.count(":") > 1:
+        # Bare IPv6 with no brackets: wrap it, or the client cannot tell the
+        # address from the port.
+        try:
+            ipaddress.IPv6Address(text)
+        except ValueError:
+            raise GenError("--endpoint %r has more than one colon; write "
+                           "[IPv6]:port" % value)
+        return "[%s]:%d" % (text, port)
+    host, sep, sport = text.partition(":")
+    if sep:
+        if not sport.isdigit() or not 1 <= int(sport) <= 65535:
+            raise GenError("--endpoint %r has no usable port after the colon" % value)
+        return "%s:%s" % (host, sport)
+    if not re.match(r"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$", host):
+        raise GenError("--endpoint %r is not a valid hostname or address" % value)
+    return "%s:%d" % (host, port)
+
+
+def reserved_host(addr, net):
+    """Refuse addresses that cannot be a tunnel endpoint."""
+    if addr.version == 4:
+        if net.prefixlen < 31 and (addr == net.network_address or
+                                   addr == net.broadcast_address):
+            return "%s is the %s of %s" % (addr,
+                                           "network address" if addr == net.network_address
+                                           else "broadcast address", net)
+        if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved:
+            return "%s is a reserved IPv4 address" % addr
+    else:
+        if addr == ipaddress.IPv6Address("::1"):
+            return "::1 is loopback and can never be a tunnel address"
+        if addr == ipaddress.IPv6Address("::"):
+            return ":: is the unspecified address"
+        if addr == net.network_address:
+            return "%s is the subnet-router anycast address of %s" % (addr, net)
+        # Explicit list rather than ipaddress.is_reserved: that property also
+        # covers fc00::/7, and a ULA is exactly what a tunnel subnet should be.
+        if addr in ipaddress.ip_network("fe80::/10"):
+            return "%s is link-local and cannot be reached through the tunnel" % addr
+        if addr in ipaddress.ip_network("ff00::/8"):
+            return "%s is multicast" % addr
+        if addr in ipaddress.ip_network("::/23"):
+            return "%s is in the IETF Protocol Assignments block" % addr
+    return None
+
+
+def subnet_unusable(net):
+    """Refuse a tunnel subnet whose whole prefix is unroutable.
+
+    Without this check a request for fe80::/64 makes the allocator walk 2**64
+    reserved addresses looking for a free one.
+    """
+    # ipaddress.ip_address(int) infers the version from the magnitude, so a
+    # small IPv6 integer would come back as 0.0.0.1. Name the class explicitly.
+    address_class = ipaddress.IPv6Address if net.version == 6 else ipaddress.IPv4Address
+    probe = address_class(int(net.network_address) + 1) \
+        if net.num_addresses > 1 else net.network_address
+    if net.version == 4:
+        for bad, why in ((net.is_loopback, "loopback"), (net.is_link_local, "link-local"),
+                         (net.is_multicast, "multicast"), (net.is_reserved, "reserved")):
+            if bad:
+                return "%s is a %s subnet and cannot be a tunnel subnet" % (net, why)
+    else:
+        for prefix, why in (("fe80::/10", "link-local"), ("ff00::/8", "multicast"),
+                            ("::1/128", "loopback"), ("::/23",
+                                                      "reserved for protocol assignments")):
+            if probe in ipaddress.ip_network(prefix):
+                return "%s is a %s subnet and cannot be a tunnel subnet" % (net, why)
+    return None
+
+
+class Allocator:
+    """Explicit subnet, explicit exclusions, no surprises."""
+
+    # Upper bound on the linear scan when auto-allocating, so a subnet where
+    # every address is reserved fails fast instead of spinning.
+    SCAN_LIMIT = 4096
+
+    def __init__(self, subnets, excludes):
+        self.subnets = subnets
+        self.excludes = [parse_exclude(e) for e in excludes]
+        for net in self.subnets:
+            bad = subnet_unusable(net)
+            if bad:
+                raise GenError(bad)
+            for other in self.excludes:
+                if net.overlaps(other):
+                    raise GenError("tunnel subnet %s overlaps excluded %s" % (net, other))
+        # Two tunnel subnets that overlap give two peers the same address
+        # depending on which subnet the allocator reaches first, so the
+        # duplicate-address guarantee would be a coincidence rather than a rule.
+        for i, net in enumerate(self.subnets):
+            for other in self.subnets[i + 1:]:
+                if net.overlaps(other):
+                    raise GenError("tunnel subnets %s and %s overlap" % (net, other))
+        self.used = set()
+
+    def claim(self, addr_text, why="requested"):
+        addr = ipaddress.ip_address(addr_text)
+        net = None
+        for candidate in self.subnets:
+            if addr in candidate:
+                net = candidate
+                break
+        if net is None:
+            raise GenError("%s %s is outside the tunnel subnet(s) %s"
+                           % (why, addr, ", ".join(str(n) for n in self.subnets)))
+        for excluded in self.excludes:
+            if addr in excluded:
+                raise GenError("%s %s falls inside excluded subnet %s"
+                               % (why, addr, excluded))
+        bad = reserved_host(addr, net)
+        if bad:
+            raise GenError("%s refused: %s" % (why, bad))
+        if addr in self.used:
+            raise GenError("duplicate address %s (already allocated to a peer)" % addr)
+        self.used.add(addr)
+        return addr, net
+
+    def allocate(self, family=4):
+        for net in self.subnets:
+            if net.version != family:
+                continue
+            hosts = net.hosts() if net.version == 4 else _v6_hosts(net)
+            for index, addr in enumerate(hosts):
+                if index >= self.SCAN_LIMIT:
+                    raise GenError("no free address in the first %d candidates of %s; "
+                                   "name one with --peer-address" % (self.SCAN_LIMIT, net))
+                if addr in self.used:
+                    continue
+                if any(addr in excluded for excluded in self.excludes):
+                    continue
+                if reserved_host(addr, net):
+                    continue
+                self.used.add(addr)
+                return addr, net
+        raise GenError("no free address left in the IPv%d tunnel subnet" % family)
+
+
+def _v6_hosts(net):
+    # Do not materialise a /64; walk from the first usable address.
+    first = int(net.network_address) + 1
+    last = int(net.broadcast_address)
+    while first <= last:
+        yield ipaddress.IPv6Address(first)
+        first += 1
+
+
+# --------------------------------------------------------------------------
+# Parameter object — the single source for both the client file and the
+# server commands, so the two cannot drift.
+# --------------------------------------------------------------------------
+
+class Params:
+    def __init__(self, args):
+        self.profile = args.profile
+        if self.profile not in PROFILES:
+            raise GenError("unknown profile %r (choose: %s)"
+                           % (self.profile, ", ".join(PROFILE_ORDER)))
+        self.name = args.name
+        self.iface = args.interface
+        self.port = args.port
+        self.endpoint = resolve_endpoint(args.endpoint, self.port)
+        self.path_mtu = args.path_mtu
+        self.dual_stack = bool(getattr(args, "dual_stack", False))
+        self.subnets = [parse_subnet(s) for s in args.subnet]
+        if not self.subnets:
+            self.subnets = [ipaddress.ip_network("10.8.0.0/24")]
+        if self.dual_stack and not any(n.version == 6 for n in self.subnets):
+            raise GenError("--dual-stack needs an IPv6 tunnel subnet: pass a second "
+                           "--subnet <v6-prefix> (a ULA such as fd00:dead:beef:1::/64 "
+                           "is the usual choice). Nothing is invented here -- an "
+                           "invented prefix would be a second routing decision the "
+                           "operator never made.")
+        self.dns = list(args.dns) or [DEFAULT_DNS]
+        # The importer's DNS regex (importController.cpp extractWireGuardConfig)
+        # captures two IPv4 addresses from the line; with one match it silently
+        # records no DNS at all. Repeat the single resolver so the app picks it
+        # up and still has exactly one resolver.
+        self.dns_line = ", ".join(self.dns if len(self.dns) > 1 else self.dns * 2)
+        # Dual-stack is opt-in and the default says so: a v4-only AllowedIPs
+        # leaves every v6 request outside the tunnel, which is a leak path, but
+        # claiming ::/0 without a v6 subnet and a v6 egress would just blackhole
+        # it. Both halves have to be the operator's decision.
+        self.allowed_ips = list(args.allowed_ips) or (
+            ["0.0.0.0/0", "::/0"] if self.dual_stack else ["0.0.0.0/0"])
+        self.keepalive = args.keepalive or PROFILE_KEEPALIVE[self.profile]
+        # The profile is the contract: minimal and legacy are the pre-3.1 field
+        # set, the 3.1 profiles and max are 3.1. Nothing the flags add can move
+        # a config across that line — a 3.1 field in a legacy profile is a
+        # mistake, not a reclassification, because the client that only speaks
+        # legacy would refuse the file without saying why.
+        self.protocol = "legacy" if self.profile in ("minimal", "legacy") else "3.1"
+        self.psk = not args.no_psk
+        self.trailer_budget = args.trailer_budget
+
+        self.excludes = list(args.exclude)
+        self.allocator = Allocator(self.subnets, self.excludes)
+
+        # AWG fields: profile defaults, then --add/--drop, then explicit flags.
+        self.fields = {}
+        for field in PROFILES[self.profile]:
+            # HeaderProtectionKey has no literal default: it is generated, and
+            # the placeholder is replaced by build_keys() before anything is
+            # written.
+            self.fields[field] = PROFILE_DEFAULTS[self.profile].get(field, "<generated>")
+        for field in split_list(args.add):
+            self.fields[field] = self._default_for(field)
+        for field in split_list(args.drop):
+            self.fields.pop(field, None)
+        for field in ("Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
+                      "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5",
+                      "ContentPaddingAddition", "RekeyAfterTime", "RekeyTimeout",
+                      "RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts",
+                      "RandomTrailers", "DisableCookies"):
+            value = getattr(args, field, None)
+            if value is not None:
+                self.fields[field] = value
+        # A header-protection key is generated, never typed: presence is the flag.
+        if args.hpk is True and "HeaderProtectionKey" not in self.fields:
+            self.fields["HeaderProtectionKey"] = "<generated>"
+        if args.no_hpk:
+            self.fields.pop("HeaderProtectionKey", None)
+
+        self.validate()
+        self.mtu = self.derive_mtu(args.mtu)
+
+    def _default_for(self, field):
+        known = FIELD_BY_NAME.get(field.lower())
+        if known is None:
+            raise GenError("--add: unknown field %r" % field)
+        name = known[0]
+        if name in PROFILE_DEFAULTS["max"]:
+            return PROFILE_DEFAULTS["max"][name]
+        if name == "PersistentKeepalive":
+            return PROFILE_KEEPALIVE[self.profile]
+        raise GenError("--add %s has no built-in value; set it explicitly "
+                       "with --%s VALUE" % (name, name.lower()))
+
+    def is31(self):
+        return self.protocol == "3.1"
+
+    def version(self):
+        return self.protocol
+
+    def validate(self):
+        errors = []
+        for field, value in sorted(self.fields.items()):
+            spec = FIELD_BY_NAME.get(field.lower())
+            if spec is None:
+                errors.append("%s: unknown field" % field)
+                continue
+            _name, _section, kind, maximum, _app = spec
+            try:
+                if kind == UINT:
+                    err = uint_error(field, value, maximum)
+                    if err:
+                        errors.append(err)
+                elif kind == RANGE:
+                    parse_range(value, maximum, field)
+                elif kind == BOOL:
+                    if str(value).lower() not in ("on", "off"):
+                        errors.append("%s: %r must be on or off" % (field, value))
+                elif kind == ISPEC:
+                    if value != "<generated>":
+                        check_ispec(value, field)
+                elif kind == KEY:
+                    if value != "<generated>":
+                        check_key(value, field)
+            except GenError as exc:
+                errors.append(str(exc))
+        # Never emit a packet template the official app cannot parse. The tag
+        # sets differ between the kernel and amneziawg-go (ISPEC_TAGS above),
+        # so a template can be valid server-side and still make the app refuse
+        # the whole file. Generation refuses; `check` reports it as a warning.
+        for field in ("I1", "I2", "I3", "I4", "I5"):
+            if field in self.fields and self.fields[field] != "<generated>":
+                errors.extend(ispec_warnings(field, self.fields[field]))
+        for required in FIELDS_REQUIRED:
+            if required not in self.fields:
+                errors.append("%s is required whenever AWG parameters are set" % required)
+        # Kernel rules (src/if_awg.c awg_ioctl_check)
+        for extra in sorted(set(self.fields) & set(FIELDS_31)):
+            if not self.is31():
+                errors.append("%s is a 3.1 field and the %s profile is the pre-3.1 "
+                              "field set; choose --profile 3.1-core or 3.1-full instead"
+                              % (extra, self.profile))
+        try:
+            parse_range(self.keepalive, 43200, "PersistentKeepalive")
+        except GenError as exc:
+            errors.append(str(exc))
+        ranges = {}
+        for h in ("H1", "H2", "H3", "H4"):
+            if h in self.fields:
+                ranges[h] = parse_range(self.fields[h], 4294967295, h)
+        if not self.is31():
+            for h, (lo, hi) in ranges.items():
+                if lo != hi:
+                    errors.append("%s: the legacy protocol takes single values, not the range %s"
+                                  % (h, self.fields[h]))
+        else:
+            names = list(ranges)
+            for i in range(len(names)):
+                for j in range(i + 1, len(names)):
+                    a, b = ranges[names[i]], ranges[names[j]]
+                    if a[0] <= b[1] and b[0] <= a[1]:
+                        errors.append("%s and %s ranges overlap; packets could not be told apart"
+                                      % (names[i], names[j]))
+        if "Jc" in self.fields and int(self.fields["Jc"]) != 0:
+            jmin = int(self.fields.get("Jmin", 0))
+            jmax = int(self.fields.get("Jmax", 0))
+            if jmin == 0 or jmin > jmax:
+                errors.append("Jmin must be non-zero and <= Jmax while Jc is non-zero")
+        if "HeaderProtectionKey" in self.fields:
+            for s in ("S1", "S2", "S3", "S4"):
+                if int(self.fields.get(s, 0)) < 12:
+                    errors.append("HeaderProtectionKey needs %s >= 12 (the nonce is taken from it)" % s)
+        if "RejectAfterTime" in self.fields:
+            reject = parse_range(self.fields["RejectAfterTime"], 65535, "RejectAfterTime")[0]
+            margin = (parse_range(self.fields.get("KeepaliveTimeout", "5"), 65535, "KeepaliveTimeout")[0] +
+                      parse_range(self.fields.get("RekeyTimeout", "3"), 65535, "RekeyTimeout")[0])
+            if reject <= margin:
+                errors.append("RejectAfterTime low bound (%d) must exceed KeepaliveTimeout+RekeyTimeout (%d)"
+                              % (reject, margin))
+        # Official app admin-side rules (awgProtocolConfig.cpp isHeadersEqual /
+        # isPacketSizeEqual): magic headers and padded message sizes must differ.
+        headers = [self.fields.get(h) for h in ("H1", "H2", "H3", "H4") if h in self.fields]
+        singles = [h for h in headers if "-" not in str(h)]
+        if len(singles) != len(set(singles)) and len(singles) == len(headers):
+            errors.append("H1-H4 must be pairwise different or packets cannot be told apart")
+        if errors:
+            raise GenError("; ".join(errors))
+
+    def derive_mtu(self, explicit):
+        """MTU is computed from the padding, never hard-coded.
+
+        S4 and ContentPaddingAddition are added outside the tunnel MTU, so a
+        tunnel that negotiates fine can still stall every page when the wire
+        datagram exceeds the path. Print the arithmetic so the operator can
+        check it without re-deriving it.
+        """
+        s4 = parse_range(self.fields.get("S4", 0), 1280, "S4")[1]
+        cpa = parse_range(self.fields.get("ContentPaddingAddition", 0), 65535,
+                          "ContentPaddingAddition")[1]
+        trailers = self.trailer_budget if self.fields.get("RandomTrailers") == "on" else 0
+        derived = self.path_mtu - WG_WIRE_OVERHEAD - s4 - cpa - trailers
+        derivation = ("path %d - wire framing %d - S4 %d - padding max %d"
+                      " - random trailers %d = %d"
+                      % (self.path_mtu, WG_WIRE_OVERHEAD, s4, cpa, trailers, derived))
+        if explicit is not None:
+            if explicit < 576:
+                raise GenError("MTU must be 576..9000")
+            return {"tunnel": explicit, "max_mss": explicit - 40,
+                    "derivation": "explicit --mtu %d (derived suggestion: %s)"
+                                  % (explicit, derivation),
+                    "explicit": True, "cost_bytes": s4 + cpa + trailers,
+                    "warning": None}
+        if derived < 576:
+            raise GenError("derived MTU %d is below 576; lower S4/padding or raise --path-mtu"
+                           % derived)
+        note = None
+        if derived < 1200:
+            # Padding and trailers buy DPI resistance with bytes taken off the
+            # tunnel MTU, and an operator who picked the shape should see the
+            # price in the same breath, not after the first slow page load.
+            # The wording is deliberately profile-neutral: this branch fires for
+            # any profile whose padding set costs that much (3.1-full included),
+            # so it must never name a profile the operator may not have chosen.
+            note = ("tunnel MTU %d is below 1200: this padding set costs %d bytes "
+                    "of MTU (S4 %d + content padding upper bound %d + trailer "
+                    "budget %d). A narrower --ContentPaddingAddition or a smaller "
+                    "--trailer-budget buys it back; --mtu overrides the "
+                    "derivation." % (derived, s4 + cpa + trailers, s4, cpa,
+                                     trailers))
+        return {"tunnel": derived, "max_mss": derived - 40,
+                "derivation": derivation, "explicit": False,
+                "cost_bytes": s4 + cpa + trailers, "warning": note}
+
+    # -- rendering ---------------------------------------------------------
+
+    def interface_lines(self):
+        """[Interface] body in the order the official template uses."""
+        lines = []
+        for field in ("Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
+                      "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5",
+                      "HeaderProtectionKey", "ContentPaddingAddition",
+                      "RekeyAfterTime", "RekeyTimeout", "RejectAfterTime",
+                      "KeepaliveTimeout", "MaxHandshakeAttempts",
+                      "RandomTrailers", "DisableCookies"):
+            if field in self.fields:
+                lines.append("%s = %s" % (field, self.fields[field]))
+        return lines
+
+    def field_names(self):
+        return sorted(self.fields)
+
+    def allowed_ips_for(self, peer):
+        """Server-side allowed-ips for a peer: its own tunnel address.
+
+        The client's AllowedIPs (0.0.0.0/0 by default) is what makes the phone
+        route everything through the tunnel; on the server the same field only
+        has to name the peer's address so return traffic is routed in.
+        """
+        return [peer["allowed_ip"]] + ([peer["allowed_ip6"]]
+                                       if peer.get("allowed_ip6") else [])
+
+
+# --------------------------------------------------------------------------
+# Emitters
+# --------------------------------------------------------------------------
+
+def interface_addresses(entry):
+    """The Address list for an interface or peer, IPv4 first then IPv6.
+
+    The official parsers accept a comma-separated Address list
+    (amneziawg-apple WgQuickConfig.swift parses Address as a CIDR list), so
+    dual-stack is one line, not two.
+    """
+    return [entry["address"]] + ([entry["address6"]] if entry.get("address6") else [])
+
+
+def client_conf(p, keys, peer):
+    """The file the official app imports."""
+    out = [
+        "# AmneziaWG client config — generated by tools/awg-config-gen v%s" % TOOL_VERSION,
+        "# profile=%s protocol=%s peer=%s" % (p.profile, p.version(), peer["name"]),
+        "# MTU derivation: %s" % p.mtu["derivation"],
+        *(["# WARNING: %s" % p.mtu["warning"]] if p.mtu.get("warning") else []),
+        "# Keep this file private: it holds a private key.",
+        "",
+        "[Interface]",
+        "PrivateKey = %s" % peer["private_key"],
+        "Address = %s" % ", ".join(interface_addresses(peer)),
+        "DNS = %s" % p.dns_line,
+        "MTU = %d" % p.mtu["tunnel"],
+    ]
+    out += p.interface_lines()
+    out += ["", "[Peer]",
+            "PublicKey = %s" % keys["server_public"],
+            "Endpoint = %s" % p.endpoint,
+            "AllowedIPs = %s" % ", ".join(p.allowed_ips)]
+    if peer.get("psk"):
+        out.append("PresharedKey = %s" % peer["psk"])
+    out.append("PersistentKeepalive = %s" % p.keepalive)
+    return "\n".join(out) + "\n"
+
+
+def server_conf(p, keys):
+    """The server half, in the awg-quick/awgctl config grammar."""
+    server_addr = keys["server_address"]
+    out = [
+        "# AmneziaWG server config — generated by tools/awg-config-gen v%s" % TOOL_VERSION,
+        "# profile=%s protocol=%s interface=%s" % (p.profile, p.version(), p.iface),
+        "# MTU derivation: %s" % p.mtu["derivation"],
+        "",
+        "[Interface]",
+        "PrivateKey = %s" % keys["server_private"],
+        "Address = %s" % ", ".join(
+            [keys["server_address"]]
+            + ([keys["server_address6"]] if keys.get("server_address6") else [])),
+        "ListenPort = %d" % p.port,
+        "MTU = %d" % p.mtu["tunnel"],
+    ]
+    out += p.interface_lines()
+    for peer in keys["peers"]:
+        out += ["", "[Peer]", "PublicKey = %s" % peer["public_key"]]
+        if peer.get("psk"):
+            out.append("PresharedKey = %s" % peer["psk"])
+        out.append("AllowedIPs = %s" % peer["allowed_ip"])
+    return "\n".join(out) + "\n"
+
+
+def shell_var(name):
+    """A peer name as a portable shell variable suffix ([A-Z0-9_] only)."""
+    return re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_") or "PEER"
+
+
+def quote_arg(value):
+    """Single-quote a value for the emitted shell only when it must be quoted."""
+    text = str(value)
+    if text and re.match(r"^[A-Za-z0-9_./:@=+-]+$", text):
+        return text
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def setup_script(p, keys, secret_vars, awgctl, ifcfg, conf):
+    """The server-side shell program.
+
+    Secrets are read from stdin one per line and passed to each command through
+    a pipe, so no key ever appears in argv (ps(1) and core dumps) or in this
+    file. Two modes: awgctl (the supported front end) and ifconfig (the patched
+    keywords, for a host without awgctl installed).
+    """
+    lines = [
+        "#!/bin/sh",
+        "# AmneziaWG server setup — generated by tools/awg-config-gen v%s" % TOOL_VERSION,
+        "# profile=%s protocol=%s interface=%s" % (p.profile, p.version(), p.iface),
+        "# MTU derivation: %s" % p.mtu["derivation"],
+        "#",
+        "# usage: sh %s.server-commands.sh [awgctl|ifconfig] < secrets" % p.name,
+        "#",
+        "# Feed the secrets on stdin, one per line, in this order:"
+    ]
+    for _var, label in secret_vars:
+        lines.append("#   %s" % label)
+    lines += [
+        "#",
+        "# The same parameters drive the client file, so the two cannot drift.",
+        "set -eu",
+        "",
+        "MODE=${1:-awgctl}",
+        "",
+        "read_secret() {",
+        "\tif ! IFS= read -r \"$1\"; then",
+        "\t\tprintf 'missing secret on stdin: %s\\n' \"$2\" >&2",
+        "\t\texit 1",
+        "\tfi",
+        "}",
+        "",
+    ]
+    for var, label in secret_vars:
+        lines.append('read_secret %s "%s"' % (var, label))
+    lines += [
+        "",
+        "case \"$MODE\" in",
+        "awgctl)",
+        "\t# One-shot alternative, once the server config is installed:",
+        "\t#   install -m 0600 %s.server.conf %s && awgctl up %s --config %s"
+        % (p.name, conf, p.iface, conf),
+    ]
+    lines += ["\t" + line for line in awgctl]
+    lines += [
+        "\t;;",
+        "ifconfig)",
+        "\t# The patched ifconfig keywords, in the order awg-quick uses them.",
+    ]
+    lines += ["\t" + line for line in ifcfg]
+    lines += [
+        "\t;;",
+        "*)",
+        "\tprintf 'usage: %s [awgctl|ifconfig]\\n' \"$0\" >&2",
+        "\texit 2",
+        "\t;;",
+        "esac",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def client_file_name(p, peer_name):
+    """awg.client.conf for the default peer; awg.phone.conf for a peer named phone."""
+    if peer_name in ("server", "manifest"):
+        raise GenError("peer name %r collides with a generated file name" % peer_name)
+    return "%s.%s.conf" % (p.name, peer_name)
+
+
+def server_commands(p, keys):
+    """awgctl is the primary path, ifconfig the fallback, both from `p`.
+
+    awgctl's real surface (sbin/awgctl/awgctl.c usage()):
+        up NAME [--config path] / down NAME / show [-j] [NAME]
+        set NAME KEY VALUE ...
+        add NAME peer PUBKEY [endpoint ADDR:PORT] [allowed-ips LIST] [psk KEY] [keepalive N]
+        del NAME peer PUBKEY
+    Secrets are always fed as '-' on stdin: a literal key in argv is readable
+    with ps(1) and lands in core dumps.
+    """
+    iface = p.iface
+    conf = keys["server_conf_path"]
+
+    # Secret variables, in the order the operator must feed them on stdin.
+    secret_vars = [("AWG_PRIVATE_KEY", "server private key")]
+    if "HeaderProtectionKey" in p.fields:
+        secret_vars.append(("AWG_HPK", "header-protection key"))
+    for peer in keys["peers"]:
+        if peer.get("psk"):
+            secret_vars.append(("AWG_PSK_%s" % shell_var(peer["name"]),
+                                "preshared key for peer %s" % peer["name"]))
+    iface_secrets = ["$AWG_PRIVATE_KEY"] + (["$AWG_HPK"] if "HeaderProtectionKey" in p.fields
+                                            else [])
+
+    awgctl = ["ifconfig %s create" % iface]
+    set_pairs = [("Version", p.version()), ("PrivateKey", "-"), ("ListenPort", str(p.port))]
+    for field in p.field_names():
+        if field == "HeaderProtectionKey":
+            set_pairs.append((field, "-"))
+        elif field.lower() in FIELD_BY_NAME and FIELD_BY_NAME[field.lower()][1] == "Interface" \
+                and field not in ("PrivateKey", "ListenPort", "Address", "DNS", "MTU"):
+            set_pairs.append((field, quote_arg(p.fields[field])))
+    awgctl.append("printf '%%s\\n' %s | awgctl set %s %s"
+                  % (" ".join('"%s"' % v for v in iface_secrets), iface,
+                     " ".join("%s %s" % (k, v) for k, v in set_pairs)))
+    for peer in keys["peers"]:
+        line = "awgctl add %s peer %s" % (iface, peer["public_key"])
+        stdin = []
+        if peer.get("psk"):
+            line += " psk -"
+            stdin.append('"$AWG_PSK_%s"' % shell_var(peer["name"]))
+        line += " allowed-ips %s" % ",".join(p.allowed_ips_for(peer))
+        line += " keepalive %s" % quote_arg(p.keepalive)
+        if stdin:
+            line = "printf '%%s\\n' %s | %s" % (" ".join(stdin), line)
+        awgctl.append(line)
+    # Address lines are one list so the awgctl and ifconfig forms cannot drift.
+    addr_lines = ["ifconfig %s inet %s" % (iface, keys["server_address"])]
+    if keys.get("server_address6"):
+        addr_lines.append("ifconfig %s inet6 %s" % (iface, keys["server_address6"]))
+    awgctl += addr_lines + ["ifconfig %s mtu %d" % (iface, p.mtu["tunnel"]),
+               "ifconfig %s up" % iface,
+               "awgctl show -j %s" % iface]
+
+    # ifconfig fallback, mirroring sbin/awg-quick build_config_args ordering.
+    ifcfg = ["ifconfig %s create" % iface]
+    args = ["awgversion", p.version(), "awgkey", "-"]
+    if any(f in p.fields for f in ("Jc", "Jmin", "Jmax")):
+        args += ["awgjc", p.fields.get("Jc", "0"), "awgjmin", p.fields.get("Jmin", "0"),
+                 "awgjmax", p.fields.get("Jmax", "0")]
+    if any(f in p.fields for f in ("S1", "S2")):
+        args += ["awgs1", p.fields.get("S1", "0"), "awgs2", p.fields.get("S2", "0")]
+    if any(f in p.fields for f in ("H1", "H2", "H3", "H4")):
+        for h in ("H1", "H2", "H3", "H4"):
+            args += ["awg" + h.lower(),
+                     p.fields.get(h, {"H1": "1", "H2": "2", "H3": "3", "H4": "4"}[h])]
+    if p.is31():
+        if "S3" in p.fields:
+            args += ["awgs3", p.fields["S3"]]
+        if "S4" in p.fields:
+            args += ["awgs4", p.fields["S4"]]
+        for i in ("I1", "I2", "I3", "I4", "I5"):
+            if i in p.fields:
+                args += ["awg" + i.lower(), quote_arg(p.fields[i])]
+        if "HeaderProtectionKey" in p.fields:
+            args += ["awghpk", "-"]
+        if "ContentPaddingAddition" in p.fields:
+            args += ["awgcpa", quote_arg(p.fields["ContentPaddingAddition"])]
+        for field, keyword in (("RekeyAfterTime", "awgrekeyaftertime"),
+                               ("RekeyTimeout", "awgrekeytimeout"),
+                               ("RejectAfterTime", "awgrejectaftertime"),
+                               ("KeepaliveTimeout", "awgkeepalivetimeout"),
+                               ("MaxHandshakeAttempts", "awgmaxhandshakeattempts")):
+            if field in p.fields:
+                args += [keyword, quote_arg(p.fields[field])]
+        if "RandomTrailers" in p.fields:
+            args.append("awgrandomtrailers" if p.fields["RandomTrailers"] == "on"
+                        else "-awgrandomtrailers")
+        if "DisableCookies" in p.fields:
+            args.append("awgdisablecookies" if p.fields["DisableCookies"] == "on"
+                        else "-awgdisablecookies")
+    ifcfg.append("printf '%%s\\n' %s | ifconfig %s %s"
+                 % (" ".join('"%s"' % v for v in iface_secrets), iface, " ".join(args)))
+    for peer in keys["peers"]:
+        peer_args = ["awgpeer", peer["public_key"]]
+        stdin = []
+        if peer.get("psk"):
+            peer_args += ["awgpsk", "-"]
+            stdin.append('"$AWG_PSK_%s"' % shell_var(peer["name"]))
+        peer_args += ["awgpka", quote_arg(p.keepalive)]
+        # awgaip takes one prefix per keyword (setawgpeeraip has no list split),
+        # unlike `awgctl add ... allowed-ips a,b`.
+        for cidr in p.allowed_ips_for(peer):
+            peer_args += ["awgaip", cidr]
+        if peer.get("endpoint"):
+            peer_args += ["awgendpoint"] + peer["endpoint"].rsplit(":", 1)
+        command = "ifconfig %s %s" % (iface, " ".join(peer_args))
+        if stdin:
+            command = "printf '%%s\\n' %s | %s" % (" ".join(stdin), command)
+        ifcfg.append(command)
+    ifcfg += addr_lines + ["ifconfig %s mtu %d" % (iface, p.mtu["tunnel"]),
+              "ifconfig %s up" % iface]
+
+    unexpressed = [
+        "DNS: neither awgctl set nor ifconfig carries a resolver — the client asks for "
+        "one through DNS= and the server installs it with the PF/route rules or its "
+        "own resolver config",
+        "Address/MTU: awgctl set cannot carry them; `awgctl up --config` or the "
+        "ifconfig lines below do",
+    ]
+    return {"awgctl": awgctl, "ifconfig": ifcfg, "unexpressed": unexpressed,
+            "secrets": [label for _var, label in secret_vars],
+            "script": setup_script(p, keys, secret_vars, awgctl, ifcfg, conf)}
+
+
+# Addresses a tunnel peer must never reach through the tunnel: the reserved and
+# broadcast-hostile blocks, plus the server's own endpoint address so a peer
+# cannot route back into the host that carries it. This is a positive list on
+# purpose. The obvious shorter form -- `to ! { tunnel resolver }' -- inverts
+# the meaning (it blocks the whole internet except those two) and was the
+# first draft of this function; a rule that only looks right is worse than no
+# rule, so what ships is the shape that was loaded with `pfctl -nf' and then
+# `pfctl -f' on the live OpenBSD host (docs/AWG-CONFIG-GEN.md, "PF rules").
+PF_DENY_V4 = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+              "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+              "224.0.0.0/4", "240.0.0.0/4"]
+PF_DENY_V6 = ["::1/128", "fe80::/10", "fc00::/7", "ff00::/8"]
+
+
+def endpoint_host(endpoint):
+    """The bare host part of a resolved `host:port' endpoint."""
+    text = endpoint
+    if text.startswith("["):
+        host = text[1:].split("]")[0]
+    else:
+        host = text.rsplit(":", 1)[0] if text.count(":") == 1 else text
+    return host
+
+
+def peer_source(peer, family):
+    """The peer's address for a PF family, or None if it has no address there.
+
+    Emitting an `inet6 ... from <v4 address>' rule is the kind of mistake pf
+    accepts silently and then never matches, so the family decides the source
+    address instead of the first address the peer happens to have.
+    """
+    key = "allowed_ip6" if family == "inet6" else "allowed_ip"
+    value = peer.get(key)
+    return value.split("/")[0] if value else None
+
+
+def pf_snippet(p, keys):
+    """PF and route lines the peer needs.
+
+    Ordering rule, load-bearing and encoded here rather than left to the
+    operator: every resolver pass is emitted above every per-peer block. Under
+    `quick' the first match wins, so a block written above the pass silently
+    drops every query -- the handshake and ping still look healthy while no
+    page loads, which is the hardest symptom to trace back to rule order.
+
+    Match rules come first because pf evaluates the ruleset in order and a
+    scrub only affects packets that reach it.
+    """
+    iface = p.iface
+    label = "awg-gen"
+    v4_subnets = [str(n) for n in p.subnets if n.version == 4]
+    v6_subnets = [str(n) for n in p.subnets if n.version == 6]
+    dns4 = [d for d in p.dns if ":" not in d]
+    dns6 = [d for d in p.dns if ":" in d]
+    resolver_passes = []
+    peer_blocks = []
+    lines = [
+        "# awg-config-gen PF snippet (profile=%s, interface=%s)" % (p.profile, iface),
+        "#",
+        "# ORDER IS LOAD-BEARING. Every `pass ... port 53' line below must stay",
+        "# above every `block drop in quick on %s' line for the same peer:" % iface,
+        "# `quick' stops the rule search at the first match, so a block placed",
+        "# first wins and DNS dies while the tunnel still looks healthy.",
+        "#",
+        "# Load with `pfctl -nf' before `pfctl -f'; the generator has no pf on",
+        "# the box it runs on and cannot prove these lines itself.",
+        "",
+        "# --- 0. MSS clamp: tunnel MTU %d - 40 (derivation in the manifest) ---"
+        % p.mtu["tunnel"],
+        "match in on %s all scrub (max-mss %d)" % (iface, p.mtu["max_mss"]),
+        "match out on %s all scrub (max-mss %d)" % (iface, p.mtu["max_mss"]),
+        "",
+        "# --- 1. shared resolver passes: %s ---" % ", ".join(p.dns),
+    ]
+    for peer in keys["peers"]:
+        for resolver in p.dns:
+            family = "inet6" if ":" in resolver else "inet"
+            src = peer_source(peer, family)
+            if src is None:
+                continue
+            line = ("pass in quick on %s %s proto { tcp udp } from %s to %s port 53 "
+                    "label \"%s\"" % (iface, family, src, resolver, label))
+            resolver_passes.append({"peer": peer["name"], "line": line})
+            lines.append(line)
+
+    lines += ["", "# --- 2. per-peer restrictions, after every resolver pass ---"]
+    host = endpoint_host(p.endpoint)
+    deny4 = list(PF_DENY_V4)
+    deny6 = list(PF_DENY_V6)
+    try:
+        ep = ipaddress.ip_address(host)
+        if ep.version == 4:
+            deny4.append(str(ep))
+        else:
+            deny6.append("%s/128" % ep)
+    except ValueError:
+        lines.append("# The endpoint %s is a name: add the address it resolves to to "
+                     "the deny list below." % host)
+    for peer in keys["peers"]:
+        for family, deny, has_dns in (("inet", deny4, dns4), ("inet6", deny6, dns6)):
+            addr = peer_source(peer, family)
+            if addr is None:
+                continue
+            line = ("block drop in quick on %s %s from %s to { %s } label \"%s\""
+                    % (iface, family, addr, " ".join(deny), label))
+            peer_blocks.append({"peer": peer["name"], "line": line})
+            lines.append(line)
+            # A peer that points its own resolver somewhere else bypasses the
+            # shared resolver entirely, so every other :53/:853 path is closed.
+            if has_dns:
+                line = ("block drop in quick on %s %s proto { tcp udp } from %s to any "
+                        "port { 53, 853 } label \"%s\"" % (iface, family, addr, label))
+                peer_blocks.append({"peer": peer["name"], "line": line})
+                lines.append(line)
+            lines.append("pass in quick on %s %s from %s to any label \"%s\""
+                         % (iface, family, addr, label))
+
+    lines += ["", "# --- 3. forwarding and NAT for the tunnel subnet ---",
+              "sysctl -w net.inet.ip.forwarding=1"]
+    for net in v4_subnets:
+        lines.append("match out on egress inet from %s to any nat-to (egress:0)" % net)
+    if v6_subnets:
+        lines.append("sysctl -w net.inet6.ip6.forwarding=1")
+        for net in v6_subnets:
+            lines.append("match out on egress inet6 from %s to any nat-to (egress:0)" % net)
+    lines += [
+        "",
+        "# --- 4. client side: keep the endpoint reachable outside the tunnel ---",
+        "# Only needed when `route get <endpoint>' selects %s. awg-quick does" % iface,
+        "# this automatically; the manual form is:",
+        "#   route add -host <endpoint-ip> $(route -n get default | awk '/gateway:/{print $2}')",
+    ]
+    return {"lines": lines, "resolver_passes": resolver_passes,
+            "peer_blocks": peer_blocks, "label": label,
+            "deny_v4": deny4, "deny_v6": deny6,
+            "rule": "every resolver pass line index < every block index for the same peer"}
+
+
+# --------------------------------------------------------------------------
+# File writing
+# --------------------------------------------------------------------------
+
+def write_private(path, text, mode=0o600, replace=False):
+    """Exclusive create with the final mode set before the first write.
+
+    `replace` is what `peer` uses to rewrite the server side in place: the new
+    bytes go to a sibling temporary file and os.replace() swaps them, so a
+    reader never sees a half-written config.
+    """
+    if replace and os.path.lexists(path):
+        if os.path.islink(path):
+            raise GenError("%s is a symlink — refusing to write through it" % path)
+        tmp = path + ".new"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                     getattr(os, "O_NOFOLLOW", 0), mode)
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(text)
+            os.chmod(tmp, mode)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(path, flags | (getattr(os, "O_NOFOLLOW", 0)), mode)
+    except FileExistsError:
+        raise GenError("%s already exists — refusing to overwrite" % path)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+        os.chmod(path, mode)
+    except Exception:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+
+
+def sha256_text(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def make_output_dir(path):
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    except OSError as exc:
+        raise GenError("cannot create %s: %s" % (path, exc))
+    if not os.path.isdir(path):
+        raise GenError("%s is not a directory" % path)
+    os.chmod(path, 0o700)
+
+
+# --------------------------------------------------------------------------
+# new
+# --------------------------------------------------------------------------
+
+def generate(p, keys, outdir, new_peers=None, replace=False):
+    """Write every artefact for `p` + `keys` and return the manifest.
+
+    `new_peers` limits which client files are (re)written — `peer` must not
+    rewrite a client file whose private key it does not hold. `replace` lets
+    the server-side artefacts be swapped in place.
+    """
+    make_output_dir(outdir)
+    files = {}
+    written = []
+
+    def emit(name, text, mode=0o600):
+        path = os.path.join(outdir, name)
+        write_private(path, text, mode, replace=replace)
+        files[name] = text
+        written.append({"name": name, "path": os.path.abspath(path),
+                        "mode": oct(mode), "sha256": sha256_text(text)})
+
+    server_name = "%s.server.conf" % p.name
+    server_text = server_conf(p, keys)
+    emit(server_name, server_text)
+    # Where the operator installs the server half. awg-quick reads its configs
+    # from /etc/amnezia/amneziawg, and a fixed path keeps the generated script
+    # byte-identical on every machine instead of baking in the generator's cwd.
+    keys["server_conf_path"] = "/etc/amnezia/amneziawg/%s.conf" % p.iface
+    for peer in keys["peers"]:
+        if new_peers is not None and peer["name"] not in new_peers:
+            continue
+        emit(client_file_name(p, peer["name"]), client_conf(p, keys, peer))
+    commands = server_commands(p, keys)
+    pf = pf_snippet(p, keys)
+    emit("%s.server-commands.sh" % p.name, commands["script"], 0o700)
+    emit("%s.pf.conf" % p.name, "\n".join(pf["lines"]) + "\n")
+
+    manifest = {
+        "tool": "awg-config-gen",
+        "tool_version": TOOL_VERSION,
+        "profile": p.profile,
+        "protocol": p.version(),
+        "seeded": bool(keys.get("seeded")),
+        "interface": p.iface,
+        "listen_port": p.port,
+        "endpoint": p.endpoint,
+        "subnets": [str(n) for n in p.subnets],
+        "dual_stack": p.dual_stack,
+        "excluded": list(p.excludes),
+        "dns": list(p.dns),
+        "dns_source": "single configured resolver, never derived from the peer subnet",
+        "allowed_ips": list(p.allowed_ips),
+        "mtu": p.mtu,
+        "path_mtu": p.path_mtu,
+        "server": {"public_key": keys["server_public"],
+                   "address": keys["server_address"],
+                   "preshared_key": bool(keys["peers"] and keys["peers"][0].get("psk"))},
+        "peers": [{"name": peer["name"],
+                   "public_key": peer["public_key"],
+                   "address": peer["address"],
+                   "allowed_ip": peer["allowed_ip"],
+                   "preshared_key": bool(peer.get("psk")),
+                   "file": client_file_name(p, peer["name"])}
+                  for peer in keys["peers"]],
+        # Key material never goes into the manifest, and the manifest goes to
+        # stdout: the header-protection key is a secret in exactly the sense
+        # the private key is, so it is replaced by a marker rather than printed.
+        "fields": {name: (SECRET_MARKER if FIELD_BY_NAME.get(name.lower(),
+                                                          (None, None, "", None, None))[2]
+                          == KEY else value)
+                   for name, value in sorted(p.fields.items())},
+        "field_coverage": {
+            "profile_fields": sorted(PROFILES[p.profile]),
+            "emitted": p.field_names(),
+            "required_present": [f for f in FIELDS_REQUIRED if f in p.fields],
+            "missing_required": [f for f in FIELDS_REQUIRED if f not in p.fields],
+        },
+        "commands": commands,
+        "pf": pf,
+        "files": written,
+        "notes": [
+            "No Version key in any config file, either side: the official client "
+            "has no such key (docs/AWG-CONFIG-GEN.md), and a config carrying it "
+            "was refused on a phone. The awgctl set command names the version "
+            "explicitly; that is server-side CLI state, not the client import "
+            "path.",
+            "Private keys, PSKs and the header-protection key are in the 0600 files only.",
+        ],
+    }
+    # The manifest is written last and carries no secret; it cannot hash
+    # itself, so it is deliberately absent from its own files list.
+    body = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    write_private(os.path.join(outdir, "%s.manifest.json" % p.name), body,
+                  0o600, replace=replace)
+    return manifest, files
+
+
+def build_keys(p, source, peer_name=None, peer_address=None, peer_index=None,
+               server_address=None, regen_hpk=True):
+    keys = {"seeded": source.seeded}
+    priv = source.fixed_server_private or source.private_key("server")
+    keys["server_private"] = b64(priv)
+    keys["server_public"] = b64(public_key(priv))
+    if p.is31() and "HeaderProtectionKey" in p.fields:
+        if regen_hpk:
+            keys["hpk"] = b64(source.random_key("hpk"))
+            p.fields["HeaderProtectionKey"] = keys["hpk"]
+        else:
+            keys["hpk"] = p.fields["HeaderProtectionKey"]
+    else:
+        p.fields.pop("HeaderProtectionKey", None)
+    server_v4 = [n for n in p.subnets if n.version == 4]
+    if server_address:
+        addr, _net = p.allocator.claim(server_address.split("/")[0], "server address")
+    elif server_v4:
+        addr, _net = p.allocator.claim(str(server_v4[0].hosts().__next__()),
+                                       "server address")
+    else:
+        addr, _net = p.allocator.allocate(6)
+    keys["server_address"] = "%s/%d" % (addr, _net.prefixlen)
+    if p.dual_stack:
+        addr6, net6 = p.allocator.allocate(6)
+        keys["server_address6"] = "%s/%d" % (addr6, net6.prefixlen)
+    keys["peers"] = []
+    names = [peer_name or "client"]
+    for i, name in enumerate(names):
+        priv = source.private_key("peer:%s:%s" % (peer_index or 0, name))
+        pub = public_key(priv)
+        if peer_address and i == 0:
+            addr, net = p.allocator.claim(peer_address, "peer address")
+        else:
+            family = 4 if any(n.version == 4 for n in p.subnets) else 6
+            addr, net = p.allocator.allocate(family)
+        peer = {"name": name,
+                "private_key": b64(priv),
+                "public_key": b64(pub),
+                "address": "%s/%d" % (addr, net.prefixlen),
+                "allowed_ip": "%s/32" % addr if addr.version == 4 else "%s/128" % addr}
+        if p.dual_stack:
+            addr6, net6 = p.allocator.allocate(6)
+            peer["address6"] = "%s/%d" % (addr6, net6.prefixlen)
+            peer["allowed_ip6"] = "%s/128" % addr6
+        if p.psk:
+            peer["psk"] = b64(source.random_key("psk:%s:%s" % (peer_index or 0, name)))
+        keys["peers"].append(peer)
+    return keys
+
+
+def cmd_new(args):
+    p = Params(args)
+    source = KeySource(args.seed)
+    keys = build_keys(p, source, peer_name=args.peer_name, peer_address=args.peer_address)
+    manifest, _files = generate(p, keys, args.output)
+    json.dump(manifest, sys.stdout, indent=2, sort_keys=True)
+    sys.stdout.write("\n")
+    return 0
+
+
+# --------------------------------------------------------------------------
+# peer
+# --------------------------------------------------------------------------
+
+def read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return handle.read()
+    except OSError as exc:
+        raise GenError("cannot read %s: %s" % (path, exc))
+
+
+def cmd_peer(args):
+    """Add one client to an existing tunnel.
+
+    The manifest is the record of what was generated; the server config on
+    disk is the record of the secrets (the manifest never stores one). Both
+    are re-read, checked against each other, and the server-side artefacts are
+    rewritten atomically with the new peer appended last.
+    """
+    manifest_path = args.manifest
+    manifest = json.loads(read_text(manifest_path))
+    outdir = args.output or os.path.dirname(os.path.abspath(manifest_path))
+
+    args.profile = manifest["profile"]
+    args.interface = manifest["interface"]
+    args.port = manifest["listen_port"]
+    args.endpoint = manifest["endpoint"]
+    args.path_mtu = manifest["path_mtu"]
+    args.dns = manifest["dns"]
+    args.allowed_ips = manifest["allowed_ips"]
+    args.subnet = manifest["subnets"]
+    args.exclude = manifest.get("excluded", [])
+    args.name = os.path.splitext(os.path.basename(manifest_path))[0].split(".")[0]
+    args.mtu = None
+    p = Params(args)
+    # Re-apply the recorded field values so the rewrite stays byte-identical
+    # for everything that already existed.
+    recorded = dict(manifest.get("fields", {}))
+    # Key fields are recorded as a marker, never as the value. Feeding the
+    # marker into the field table would fail validation and, worse, rewrite a
+    # live tunnel with the literal string.
+    recorded = {k: v for k, v in recorded.items() if v != SECRET_MARKER}
+    p.fields.update(recorded)
+    p.validate()
+    p.mtu = p.derive_mtu(manifest["mtu"]["tunnel"] if manifest["mtu"]["explicit"] else None)
+
+    existing = manifest["peers"]
+    if any(peer["name"] == args.peer_name for peer in existing):
+        raise GenError("peer %r already exists in %s" % (args.peer_name, manifest_path))
+
+    source = KeySource(args.seed)
+    # Claim the addresses that are already taken before the new peer is
+    # allocated, otherwise the allocator hands out an address a live peer
+    # already owns.
+    server_name = "%s.server.conf" % p.name
+    server_path = os.path.join(outdir, server_name)
+    if not os.path.exists(server_path):
+        raise GenError("cannot find the server config %s to extend" % server_path)
+    parsed = parse_config(read_text(server_path))
+    # The server keypair already exists on disk and the manifest remembers only
+    # its public half. Reuse it: minting a second one from a fresh --seed would
+    # silently invalidate every peer already handed out, and the tamper check
+    # below would then reject the tunnel's own config.
+    if parsed["interface"].get("PrivateKey"):
+        source.fixed_server_private = check_key(parsed["interface"]["PrivateKey"],
+                                                "PrivateKey")
+    for old in existing:
+        p.allocator.claim(old["address"].split("/")[0], "existing peer %s" % old["name"])
+
+    keys = build_keys(p, source, peer_name=args.peer_name,
+                      peer_address=args.peer_address, peer_index=len(existing),
+                      server_address=manifest["server"]["address"],
+                      regen_hpk=False)
+    recorded_hpk = parsed["interface"].get("HeaderProtectionKey")
+    if recorded_hpk and p.is31():
+        # The server keeps its header-protection key; a new one would break
+        # every peer that is already online. The manifest only holds a marker
+        # for it, so the value has to come from the config on disk.
+        p.fields["HeaderProtectionKey"] = b64(check_key(recorded_hpk, "HeaderProtectionKey"))
+        keys["hpk"] = p.fields["HeaderProtectionKey"]
+    new_peer = keys["peers"][0]
+
+    server_priv = parsed["interface"].get("PrivateKey")
+    if not server_priv:
+        raise GenError("%s carries no PrivateKey" % server_path)
+    if public_key(check_key(server_priv, "PrivateKey")) != base64.b64decode(
+            keys["server_public"]):
+        raise GenError("%s PrivateKey does not derive the manifest server public key — "
+                       "the file was changed after generation or belongs to another tunnel"
+                       % server_name)
+    keys["server_private"] = server_priv
+
+    keys["peers"] = []
+    for old in existing:
+        peer = {"name": old["name"], "public_key": old["public_key"],
+                "address": old["address"], "allowed_ip": old["allowed_ip"], "psk": None}
+        for section in parsed["peers"]:
+            if section.get("PublicKey") == old["public_key"] and section.get("PresharedKey"):
+                peer["psk"] = section["PresharedKey"]
+        if old.get("preshared_key") and not peer["psk"]:
+            raise GenError("peer %s is recorded with a PSK but %s has none"
+                           % (old["name"], server_name))
+        keys["peers"].append(peer)
+    keys["peers"].append(new_peer)
+
+    manifest_new, _files = generate(p, keys, outdir,
+                                    new_peers={args.peer_name}, replace=True)
+    # `peer` does not rewrite client files it cannot key, so their entries have
+    # to survive the rewrite: dropping them would make `check --manifest`
+    # report a valid, untouched file as unlisted.
+    known = {f["name"]: f for f in manifest.get("files", [])}
+    known.update({f["name"]: f for f in manifest_new.get("files", [])})
+    manifest_new["files"] = sorted(known.values(), key=lambda f: f["name"])
+    # generate() already wrote its own copy, so the merged record has to be
+    # written back too -- otherwise the file on disk lists one fewer artefact
+    # than the tunnel actually has.
+    body = json.dumps(manifest_new, indent=2, sort_keys=True) + "\n"
+    written = os.path.join(outdir, "%s.manifest.json" % p.name)
+    write_private(written, body, replace=True)
+    if os.path.abspath(written) != os.path.abspath(manifest_path):
+        write_private(manifest_path, body, replace=True)
+    json.dump(manifest_new, sys.stdout, indent=2, sort_keys=True)
+    sys.stdout.write("\n")
+    return 0
+
+
+# --------------------------------------------------------------------------
+# check
+# --------------------------------------------------------------------------
+
+def parse_config(text):
+    """The wg-quick grammar awg-quick and awgctl use: [Section], key = value."""
+    sections = {"interface": {}, "peer": []}
+    current = None
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            name = line[1:-1].strip().lower()
+            if name == "interface":
+                current = "interface"
+            elif name == "peer":
+                current = "peer"
+                sections["peer"].append({})
+            else:
+                sections.setdefault("unknown_section", []).append(line)
+                current = None
+            continue
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if current == "interface":
+            sections["interface"][key] = value
+        elif current == "peer":
+            sections["peer"][-1][key] = value
+    return {"interface": sections["interface"], "peers": sections["peer"],
+            "unknown_section": sections.get("unknown_section", [])}
+
+
+def infer_profile(fields):
+    """Which profile does a field set correspond to? Documented heuristic."""
+    present = set(fields)
+    has31 = any(f in present for f in FIELDS_31) or \
+        any("-" in str(fields[h]) for h in ("H1", "H2", "H3", "H4") if h in fields)
+    if not has31:
+        return "legacy" if "PresharedKey" in present else "minimal"
+    heavy = {"I1", "I2", "I3", "I4", "I5", "DisableCookies"}
+    if present & heavy:
+        return "max" if {"I2", "I3", "I4", "I5"} <= present else "3.1-full"
+    return "3.1-core"
+
+
+def cmd_check(args):
+    text = read_text(args.file)
+    parsed = parse_config(text)
+    fields = dict(parsed["interface"])
+    for peer in parsed["peers"]:
+        fields.update(peer)
+    problems = []
+    unknown = []
+    invalid = []
+    recognised = {}
+    for key, value in sorted(fields.items()):
+        spec = FIELD_BY_NAME.get(key.lower())
+        if spec is None:
+            unknown.append("%s = %s" % (key, value))
+            continue
+        name, section, kind, maximum, app = spec
+        recognised[name] = value
+        if kind == UINT:
+            err = uint_error(name, value, maximum)
+            if err:
+                invalid.append(err)
+        elif kind == RANGE:
+            try:
+                parse_range(value, maximum, key)
+            except GenError as exc:
+                invalid.append(str(exc))
+        elif kind == BOOL:
+            if value.lower() not in ("on", "off"):
+                invalid.append("%s: %r must be on or off" % (key, value))
+        elif kind == ISPEC:
+            try:
+                check_ispec(value, key)
+            except GenError as exc:
+                invalid.append(str(exc))
+            else:
+                # A hand-written server file may legitimately use <c>; a client
+                # file may not. `check` reports the difference instead of
+                # refusing, because the operator may be looking at either.
+                problems.extend(ispec_warnings(key, value))
+        elif kind == KEY:
+            try:
+                check_key(value, key)
+            except GenError as exc:
+                invalid.append(str(exc))
+        elif kind == "endpoint":
+            if not re.match(r"^(\[[0-9a-fA-F:]+\]|[^:/\s]+):\d+$", value) or \
+                    not 1 <= int(value.rsplit(":", 1)[1]) <= 65535:
+                invalid.append("%s: %r is not host:port with a port in 1..65535" % (key, value))
+        elif kind == "cidrlist":
+            for item in split_list(value):
+                try:
+                    ipaddress.ip_interface(item)
+                except ValueError:
+                    invalid.append("%s: %r is not an address/prefix" % (key, item))
+        elif kind == "iplist":
+            for item in split_list(value):
+                try:
+                    ipaddress.ip_address(item)
+                except ValueError:
+                    invalid.append("%s: %r is not an IP address" % (key, item))
+
+    # Cross-checks the client and the kernel both enforce.
+    if recognised:
+        for required in FIELDS_REQUIRED:
+            if required not in recognised:
+                problems.append("%s is required by the client whenever AWG parameters are present"
+                                % required)
+        has31 = any(f in recognised for f in FIELDS_31) or \
+            any("-" in str(v) for k, v in recognised.items() if k.startswith("H"))
+        if not has31:
+            for h in ("H1", "H2", "H3", "H4"):
+                if h in recognised and "-" in recognised[h]:
+                    problems.append("%s: a range needs the 3.1 protocol; legacy clients refuse it"
+                                    % h)
+        else:
+            ranges = {}
+            for h in ("H1", "H2", "H3", "H4"):
+                if h in recognised:
+                    try:
+                        ranges[h] = parse_range(recognised[h], 4294967295, h)
+                    except GenError:
+                        pass
+            names = list(ranges)
+            for i in range(len(names)):
+                for j in range(i + 1, len(names)):
+                    a, b = ranges[names[i]], ranges[names[j]]
+                    if a[0] <= b[1] and b[0] <= a[1]:
+                        problems.append("%s and %s ranges overlap" % (names[i], names[j]))
+        if "HeaderProtectionKey" in recognised:
+            for s in ("S1", "S2", "S3", "S4"):
+                if int(recognised.get(s, "0") or 0) < 12:
+                    problems.append("HeaderProtectionKey needs %s >= 12" % s)
+        if "Jc" in recognised and int(recognised["Jc"]) != 0:
+            jmin = int(recognised.get("Jmin", "0") or 0)
+            jmax = int(recognised.get("Jmax", "0") or 0)
+            if jmin == 0 or jmin > jmax:
+                problems.append("Jmin must be non-zero and <= Jmax while Jc is non-zero")
+
+    # Tamper detection, three independent ways:
+    #   1. the file hash recorded in the manifest,
+    #   2. the private key must derive a public key the manifest knows,
+    #   3. a client file whose private key derives its own [Peer] key has had
+    #      a key swapped (the two halves of one pair never live in one file).
+    tampered = []
+    priv = parsed["interface"].get("PrivateKey")
+    derived = None
+    if priv is not None:
+        try:
+            derived = b64(public_key(check_key(priv, "PrivateKey")))
+        except GenError as exc:
+            tampered.append(str(exc))
+    if args.manifest:
+        manifest = json.loads(read_text(args.manifest))
+        own = os.path.basename(args.file)
+        for entry in manifest.get("files", []):
+            if entry["name"] == own:
+                if entry["sha256"] != sha256_text(text):
+                    tampered.append("sha256 does not match the manifest entry for %s "
+                                    "(the file changed after generation)" % own)
+                break
+        else:
+            tampered.append("%s is not listed in the manifest" % own)
+        if derived is not None:
+            known = {manifest.get("server", {}).get("public_key")}
+            known.update(peer["public_key"] for peer in manifest.get("peers", []))
+            if derived not in known:
+                tampered.append("PrivateKey derives %s, which no key in the manifest "
+                                "matches — the key was replaced" % derived)
+            for peer in manifest.get("peers", []):
+                if peer.get("file") == own and peer["public_key"] != derived:
+                    tampered.append("PrivateKey does not derive the manifest public key "
+                                    "%s recorded for %s" % (peer["public_key"], own))
+    elif derived is not None:
+        for peer in parsed["peers"]:
+            if peer.get("PublicKey") == derived:
+                tampered.append("PrivateKey derives this file's own [Peer] PublicKey — "
+                                "a key pair inside one config means a key was replaced")
+
+    profile = infer_profile(recognised)
+    coverage = {
+        "profile": profile,
+        "expected": sorted(PROFILES[profile]),
+        "present": sorted(f for f in PROFILES[profile] if f in recognised),
+        "missing": sorted(f for f in PROFILES[profile] if f not in recognised),
+        "extra": sorted(f for f in recognised
+                        if f not in PROFILES[profile] and f in FIELD_BY_NAME),
+    }
+    report = {
+        "file": os.path.abspath(args.file),
+        "valid": not (problems or invalid or unknown or tampered),
+        "sections": {"interface": len(parsed["interface"]), "peers": len(parsed["peers"])},
+        "profile": profile,
+        "protocol": "3.1" if any(f in recognised for f in FIELDS_31) else "legacy",
+        "field_coverage": coverage,
+        "unknown_fields": unknown,
+        "invalid_fields": invalid,
+        "problems": problems,
+        "tampered": tampered,
+    }
+    if args.manifest:
+        report["manifest"] = os.path.abspath(args.manifest)
+    if args.json:
+        json.dump(report, sys.stdout, indent=2, sort_keys=True)
+        sys.stdout.write("\n")
+    else:
+        print("%s: %s" % (report["file"], "OK" if report["valid"] else "NOT OK"))
+        print("  profile   %s (%s)" % (profile, report["protocol"]))
+        print("  coverage  %d/%d profile fields present%s"
+              % (len(coverage["present"]), len(coverage["expected"]),
+                 ", missing: " + ", ".join(coverage["missing"]) if coverage["missing"] else ""))
+        if coverage["extra"]:
+            print("  extra     %s" % ", ".join(coverage["extra"]))
+        for group in ("unknown_fields", "invalid_fields", "problems", "tampered"):
+            for item in report[group]:
+                print("  %-9s %s" % (group[:-1].upper() + ":", item))
+    return 0 if report["valid"] else 1
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+def add_common(parser, default_output):
+    parser.add_argument("--profile", default=DEFAULT_PROFILE,
+                        choices=PROFILE_ORDER,
+                        help="field set to emit (default: %s)" % DEFAULT_PROFILE)
+    parser.add_argument("--output", default=default_output,
+                        help="output directory, created 0700, files written 0600")
+    parser.add_argument("--seed", default=None,
+                        help="deterministic key material (reproducible tests)")
+    parser.add_argument("--subnet", action="append", default=[],
+                        help="explicit tunnel subnet, repeatable (IPv4 and/or IPv6)")
+    parser.add_argument("--exclude", action="append", default=[],
+                        help="subnet the allocation must never touch, repeatable")
+    parser.add_argument("--dns", action="append", default=[],
+                        help="the single shared resolver address, emitted verbatim "
+                             "in every profile (default: %s)" % DEFAULT_DNS)
+    parser.add_argument("--allowed-ips", action="append", default=[],
+                        help="client AllowedIPs entry, repeatable (default 0.0.0.0/0; "
+                             "with --dual-stack, 0.0.0.0/0 and ::/0)")
+    parser.add_argument("--dual-stack", action="store_true",
+                        help="also allocate an IPv6 tunnel address and advertise ::/0; "
+                             "needs a second --subnet <v6-prefix>. Off by default: "
+                             "without a v6 subnet and egress, ::/0 would blackhole "
+                             "every v6 request the tunnel claims")
+    parser.add_argument("--endpoint", default="vpn.example.com:51820",
+                        help="server endpoint the client dials, host:port")
+    parser.add_argument("--port", type=int, default=51820,
+                        help="server ListenPort")
+    parser.add_argument("--interface", default="awg0", help="server interface name")
+    parser.add_argument("--path-mtu", type=int, default=1280,
+                        help="underlay path MTU the tunnel must fit (mobile default 1280)")
+    parser.add_argument("--mtu", type=int, default=None,
+                        help="override the derived tunnel MTU")
+    parser.add_argument("--trailer-budget", type=int, default=TRAILER_BUDGET,
+                        help="bytes budgeted for RandomTrailers in the MTU arithmetic")
+    parser.add_argument("--keepalive", default=None,
+                        help="PersistentKeepalive value or range")
+    parser.add_argument("--no-psk", action="store_true",
+                        help="omit PresharedKey (it is on by default in every profile)")
+    parser.add_argument("--add", default="", help="extra AWG fields, comma separated")
+    parser.add_argument("--drop", default="", help="profile fields to drop, comma separated")
+    parser.add_argument("--hpk", action="store_true",
+                        help="force a HeaderProtectionKey even in a profile without one")
+    parser.add_argument("--no-hpk", action="store_true",
+                        help="drop the HeaderProtectionKey")
+    for field, _s, kind, _m, _a in FIELDS:
+        if field in ("Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
+                     "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5",
+                     "ContentPaddingAddition", "RekeyAfterTime", "RekeyTimeout",
+                     "RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts",
+                     "RandomTrailers", "DisableCookies"):
+            parser.add_argument("--" + field, dest=field, default=None,
+                                help="override %s" % field)
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="awg-config-gen",
+        description="Generate AmneziaWG client configs and matching server commands.")
+    parser.add_argument("--version", action="version",
+                        version="awg-config-gen %s" % TOOL_VERSION)
+    sub = parser.add_subparsers(dest="command")
+    sub.required = True
+
+    new = sub.add_parser("new", help="generate a server + client pair")
+    new.add_argument("--name", default="awg", help="tunnel name used in file names")
+    new.add_argument("--peer-name", default="client", help="client peer name")
+    new.add_argument("--peer-address", default=None, help="explicit client address")
+    add_common(new, "./awg-out")
+    new.set_defaults(func=cmd_new)
+
+    peer = sub.add_parser("peer", help="add a client to an existing server manifest")
+    peer.add_argument("--manifest", required=True, help="manifest.json written by new/peer")
+    peer.add_argument("--peer-name", required=True)
+    peer.add_argument("--peer-address", default=None)
+    peer.add_argument("--output", default=None,
+                      help="defaults to the directory of the manifest")
+    peer.add_argument("--seed", default=None)
+    peer.add_argument("--profile", default=DEFAULT_PROFILE)
+    peer.add_argument("--subnet", action="append", default=[])
+    peer.add_argument("--exclude", action="append", default=[])
+    peer.add_argument("--dns", action="append", default=[])
+    peer.add_argument("--allowed-ips", action="append", default=[])
+    peer.add_argument("--dual-stack", action="store_true")
+    peer.add_argument("--endpoint", default="vpn.example.com:51820")
+    peer.add_argument("--port", type=int, default=51820)
+    peer.add_argument("--interface", default="awg0")
+    peer.add_argument("--path-mtu", type=int, default=1280)
+    peer.add_argument("--mtu", type=int, default=None)
+    peer.add_argument("--trailer-budget", type=int, default=TRAILER_BUDGET)
+    peer.add_argument("--keepalive", default=None)
+    peer.add_argument("--no-psk", action="store_true")
+    peer.add_argument("--add", default="")
+    peer.add_argument("--drop", default="")
+    peer.add_argument("--hpk", action="store_true")
+    peer.add_argument("--no-hpk", action="store_true")
+    peer.set_defaults(func=cmd_peer)
+
+    check = sub.add_parser("check", help="validate a config file")
+    check.add_argument("file")
+    check.add_argument("--manifest", default=None,
+                       help="cross-check the key pair against a manifest")
+    check.add_argument("--json", action="store_true")
+    check.set_defaults(func=cmd_check)
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except GenError as exc:
+        sys.stderr.write("awg-config-gen: %s\n" % exc)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -13,13 +13,26 @@ Two OpenBSD VMs on a private L2 segment:
 | `obsd-b` | client | 2 vCPU / 1 GB | |
 
 The existing lab currently has **2 vCPU / 1 GB on both guests**, contrary to the
-target row above. Both run historical `AWG.MP#5`; no clean rebuild/reboot was done
-in the current pass. The valid installer flag is `--build-only`, not `build`.
+target row above, and both still run the historical `AWG.MP#5` build — that pair
+was not rebuilt or rebooted during the 2026-12-03 pass. The 2026-12-03 local
+rehearsal ran on **fresh disposable OpenBSD 8.0 guests** that booted `AWG.MP#0`;
+see the evidence file below. The valid installer flag is `--build-only`, not `build`.
 The client can also
 run `amneziawg-go` from the OpenBSD port or a Linux/Android/Windows AmneziaWG
 client for interoperability.
 
 ## Current executed evidence
+
+The newest pass is [`docs/evidence/2026-12-03-netcup/`](evidence/2026-12-03-netcup/README.md):
+a local OpenBSD 8.0 rehearsal of a revision built on top of `v0.3.0`, followed by
+a native install, a reboot and a real mobile client test on a netcup VPS. It is a
+sanitized summary rather than a transcript, and it names the exact revision it
+tested — that revision is local-only and is **not** the published tag.
+
+Open defects, documentation gaps and every area with no evidence either way are
+consolidated in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md) with a severity, a status and
+a workaround where one exists. This file says how things are tested; that file
+says what is still wrong and what has never been run.
 
 See `ENGINEERING-REPORT.md` and `evidence/2026-11-07/` for actual commands/results.
 `make check` also runs the compiled-C integration gate twice through
@@ -144,11 +157,25 @@ ping -c 1 10.8.9.2      # pre-fix: kernel panics here
 |---|---|
 | `awg(4)` to `awg(4)`, two VMs, 3.1 | **verified here** — handshake, IPv4 ICMP, exact receiver bytes+SHA256; no HPK in this interop profile |
 | AmneziaWG for Android/Windows (legacy 2.0) | reported by the upstream fork, not re-run here |
+| AmneziaWG mobile client (legacy 2.0 profile), netcup VPS | **verified on the VPS, not in this lab** — one owner device on a carrier network: AWG handshake, HTTP 200 through the tunnel, a 1 048 576-byte download whose SHA-256 matched the server copy, and a 418 413-byte upload received at exactly that length and hashed on the server. One device, one network path, legacy profile only (no 3.1 features in this row); no OS/carrier matrix. See [`docs/evidence/2026-12-03-netcup/`](evidence/2026-12-03-netcup/README.md) |
+| AmneziaWG mobile client (3.1 profile), netcup VPS | **bounded pass on the VPS, not in this lab** — one owner device on the official client with `S3`/`S4`, `H1`–`H4` ranges, `HeaderProtectionKey`, `ContentPaddingAddition 0-32` and random trailers, at tunnel MTU 1200: browsing, DNS and IPv4/IPv6 egress through the tunnel. One client, one session; no throughput, no second client, no soak, no client-side digests. See [`docs/evidence/2026-12-03-netcup/`](evidence/2026-12-03-netcup/README.md) |
 | `amneziawg-go` (3.1) | **narrow pass** — recorded in `docs/ENGINEERING-REPORT.md` §11.3 (legacy and 3.1 S3/S4+HPK, ICMP both ways, 8 MiB with matching sha256); not re-run at this pin |
 | Linux kernel module (3.1) | reported by the upstream fork; not re-run, and not with `HeaderProtectionKey` |
 
 The two-VM lab has no third machine, so the first row is the only client
 interoperability run for this candidate; the `amneziawg-go` row above is a
 historical narrow pass on record in `docs/ENGINEERING-REPORT.md` §11.3, not
-re-run at this pin. Anything not in this table is untested — say so in the
-release notes.
+re-run at this pin. The two mobile rows are not lab runs at all: they were made
+against a netcup VPS at the local-only pin described in
+`docs/evidence/2026-12-03-netcup/`, which is not the published tag. Anything not
+in this table is untested — say so in the release notes.
+
+## Configuration tooling
+
+`tools/awg-config-gen` generates the server config, the command list, a
+packet-filter snippet and one client file per peer from a single parameter set.
+The tunnel MTU is derived from the padding set rather than copied, the resolver
+is one shared address in every profile, and no client file carries a `Version`
+line. Profiles, flags and the reasoning behind each rule:
+[`AWG-CONFIG-GEN.md`](AWG-CONFIG-GEN.md). Its suite runs with
+`python3 tools/tests/test_awg_config_gen.py`.

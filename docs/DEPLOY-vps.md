@@ -67,8 +67,10 @@ creates `/root/kernels` at `0700`, refuses to overwrite existing copies, and
 saves `/bsd`, `/sbin/ifconfig` and `/var/db/kernel.SHA256` together with the
 kernel hash.
 
-To read a kernel hash use `sha256 -q /bsd`; to verify the live kernel against
-the kernel database use `sha256 -C /var/db/kernel.SHA256 /bsd`.
+To read a kernel hash use `sha256 -q /bsd`; to verify the **on-disk** kernel
+against the kernel database use `sha256 -C /var/db/kernel.SHA256 /bsd`. That
+does not prove which kernel the bootloader loaded — `uname -v` reports the
+running kernel and is a separate check.
 
 ## 3. Build and install
 
@@ -174,12 +176,14 @@ preflight failures, is [`INSTALL.md`](INSTALL.md) §8.
   single binary back — the kernel and `ifconfig` are a pair.
 - Keep `/etc/amnezia/amneziawg/*.conf` in your password manager or an
   encrypted store, not in git.
-- `doas sh install.sh --rollback` returns to the **previous generation**. After
+- `doas sh install.sh --rollback && doas reboot` returns to the **previous
+  generation**; the reboot runs only when the restore exited 0. After
   `--tools-only` then `--kernel-only` that means the stock kernel with the
   patched `ifconfig` — the machine boots but has no `awg(4)` device. It is not
   the stock baseline.
-- For the stock baseline run `doas sh install.sh --uninstall`, then reboot and
-  verify both `/var/db/kernel.SHA256` and `uname -v`
+- For the stock baseline run `doas sh install.sh --uninstall && doas reboot`
+  (again, the reboot is gated on a zero exit), then verify both
+  `/var/db/kernel.SHA256` and `uname -v`
   ([`INSTALL.md`](INSTALL.md) §9).
 - On a VPS that does not boot, use the provider console and boot
   `/bsd.awg-prev.<generation>` (recorded in

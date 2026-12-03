@@ -130,8 +130,11 @@ doas sh -c 'set -eu; umask 077
 
 `/var/db/kernel.SHA256` is the integrity record that boot-time relinking and
 `syspatch(8)` check, so a recovery copy that omits it can report a mismatch
-later. To read a kernel hash use `sha256 -q /bsd`; to verify the running kernel
-against the database use `sha256 -C /var/db/kernel.SHA256 /bsd`.
+later. To read a kernel hash use `sha256 -q /bsd`; to verify the **on-disk**
+`/bsd` against the database use `sha256 -C /var/db/kernel.SHA256 /bsd`.
+`sha256 -C` compares the file on disk with the checksum list — it does not
+prove which kernel the bootloader actually loaded; the loaded kernel is what
+`uname -v` reports.
 
 Do not store tunnel configs (private keys, PSKs) in git or in an unencrypted
 backup. Keep them in a password manager or an encrypted store.
@@ -361,22 +364,34 @@ It writes an exclusive `0600` file and refuses to overwrite an existing one.
 The file contains **two configs in one file** — a server block introduced by
 `# server:` and a client block introduced by `# client` — which must be split
 before either can be used. The directory, the split and the file modes come from
-one root shell: `umask 077` makes both new files `0600`, and `set -C` makes a
-redirect onto an existing `vpn.conf` or `phone.conf` fail instead of overwriting
-it:
+one root shell: `umask 077` makes both new files `0600`, and both destinations
+are checked before either is written, so a split can never leave one new half
+next to an existing file from an older run:
 
 ```sh
-doas sh -c 'umask 077
+doas sh -c 'set -eu; umask 077
   d=/etc/amnezia/amneziawg
   mkdir -p "$d"; chmod 700 "$d"
+  for f in "$d/vpn.conf" /root/phone.conf; do
+    if [ -e "$f" ] || [ -L "$f" ]; then
+      echo "refusing: $f already exists" >&2; exit 1
+    fi
+  done
   set -C
   awk "/^# server:/{s=1;next} /^# client/{s=0} s" /root/pair.conf > "$d/vpn.conf"
   awk "/^# client/{s=1;next} s" /root/pair.conf > /root/phone.conf'
 ```
 
-If a destination already exists, that redirect fails with a cannot-create /
-cannot-overwrite error and the existing file is left untouched — move the old
+Both destinations are checked — including a symlink at either path — before
+either write. If one exists, the block prints `refusing: …` and exits nonzero
+with **nothing written**: the existing file is left untouched and no new
+unmatched half is created. `set -eu` stops the block on the first failed write,
+and `set -C` keeps the no-clobber guarantee at the redirect itself. Move an old
 file aside deliberately rather than letting a split overwrite live keys.
+
+This is not a concurrency guarantee: two copies of the block running at the same
+instant are outside it. `set -C` only refuses a destination that already exists
+at the moment of the redirect, so do not run the split twice in parallel.
 
 `vpn.conf` is the server half. `phone.conf` is the client half and holds a
 private key: keep it in `/root` (0700) until it is imported (§6.3).
@@ -617,9 +632,12 @@ is the stock pair and generation 2 is the state before the kernel mode — a sto
 ### 9.1 Roll back the last transaction (machine boots)
 
 ```sh
-doas sh install.sh --rollback
-doas reboot
+# reboot only if the restore command exited 0
+doas sh install.sh --rollback && doas reboot
 ```
+
+The `&&` is deliberate: a failed restore stops the chain and leaves the machine
+running, so §9.4 applies instead of a reboot over a half-applied generation.
 
 `--rollback` restores exactly the generation recorded as `backup_generation` in
 the manifest, as a set, plus its relink objects, and rewrites the
@@ -628,7 +646,7 @@ stock tool. After the reboot, verify:
 
 ```sh
 uname -v                                   # GENERIC.MP after a kernel rollback
-doas sha256 -C /var/db/kernel.SHA256 /bsd  # live kernel matches the database
+doas sha256 -C /var/db/kernel.SHA256 /bsd  # on-disk /bsd matches the database
 doas sh install.sh --check                 # kernel sha / ifconfig sha match, pair present
 ```
 
@@ -664,8 +682,13 @@ install path the kernel publish hard-links it to the generation backup
 again if it was not there before the install. The ramdisk is `/bsd.rd`, on the
 install media — use that, not `/obsd`, when nothing else boots.
 
-If no previous kernel works, boot `bsd.rd` from the same release media and use
-`--uninstall` (§9.3) once the system is up. Do not hand-copy single binaries
+If no previous kernel works, boot `bsd.rd` from the signed installation media.
+That ramdisk is the recovery **entry point**, not the installed system: it gives
+you the installer/console environment to repair or reinstall, or to mount the
+root disk and boot the installed system from it. Run `--uninstall` (§9.3) from
+the pinned checkout (§1.4) on that booted installed system — never from the
+ramdisk itself, which has no checkout and is not the system you are restoring.
+Do not hand-copy single binaries
 into `/bsd` or `/sbin/ifconfig`: a kernel restored without its
 `/var/db/kernel.SHA256` entry and a matching `ifconfig` is exactly the
 half-pair state this section exists to avoid. The copies from §1.3 are for
@@ -675,9 +698,12 @@ ad-hoc copy that bypasses the pair.
 ### 9.3 Restore the stock baseline
 
 ```sh
-doas sh install.sh --uninstall
-doas reboot
+# reboot only if the restore command exited 0
+doas sh install.sh --uninstall && doas reboot
 ```
+
+A failed `--uninstall` exits nonzero, keeps the recovery data it could not
+authenticate, and does not reach the reboot; fix the cause first (§9.4).
 
 `--uninstall` authenticates generation 1 against the pre-install inventory it
 recorded before the first change (kernel, `ifconfig` and `kernel.SHA256`

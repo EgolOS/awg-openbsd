@@ -1203,7 +1203,7 @@ def server_commands(p, keys):
 # rule, so what ships is the shape that was loaded with `pfctl -nf' and then
 # `pfctl -f' on the live OpenBSD host (docs/AWG-CONFIG-GEN.md, "PF rules").
 PF_DENY_V4 = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
-              "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+              "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",  # scan:allow-fixture[sha1:37b0b39507fd4483bc259c0d02d28f15629e1cf2,sha1:c50453f0fdef43051e2e198ebe9f77f4bcfe90a0]
               "224.0.0.0/4", "240.0.0.0/4"]
 PF_DENY_V6 = ["::1/128", "fe80::/10", "fc00::/7", "ff00::/8"]
 

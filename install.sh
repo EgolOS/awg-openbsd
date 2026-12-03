@@ -468,16 +468,30 @@ builder_run() {   # builder_run <workdir> <command>
 
 # Every make in this script goes through builder_make, so the log names the
 # account that compiled and root only runs make with --allow-root-build.
+# An ENV:NAME=value argument is exported into the make environment inside the
+# builder's own child command instead of being passed as a make command-line
+# assignment: OpenBSD 8.0 make resolves its object directory at startup from
+# the MAKEOBJDIR environment variable (usr.bin/make/main.c
+# setup_CURDIR_OBJDIR: getenv("MAKEOBJDIR"), fallback ./obj), and a
+# command-line OBJDIR= assignment moves nothing (KI-02). The assignment rides
+# in the same sh -c string, so the unprivileged-UID guard below still covers
+# every make that runs through here.
 builder_make() {   # builder_make <workdir> [make args...]
-    local dir=$1 cmd
+    local dir=$1 cmd env a assign
     shift
-    for a in "$@"; do cmd="$cmd \"$a\""; done
+    for a in "$@"; do
+        case "$a" in
+            ENV:*)  assign=${a#ENV:}
+                    env="$env${env:+ }${assign%%=*}=\"${assign#*=}\"" ;;
+            *)      cmd="$cmd \"$a\"" ;;
+        esac
+    done
     resolve_build_user
     [ -n "$BUILD_USER" ] || die "build user not resolved before running make"
     [ "$BUILD_USER" != root ] || [ "$ALLOW_ROOT_BUILD" = yes ] \
         || die "build user resolved to root without --allow-root-build"
     log "building as $BUILD_USER"
-    builder_run "$dir" "make$cmd"
+    builder_run "$dir" "${env:+$env }make$cmd"
 }
 
 # Can the account that compiles write into <dir>? Asked as that account, so a
@@ -1657,15 +1671,19 @@ recover_installed_record() {
 # manifest and restored by --rollback together with kernel + tool + header.
 install_awgctl() {
     step "awgctl — management tool (build)"
-    # R1 review: objects go to a per-run directory under $TMPDIR (bsd.prog.mk
-    # honours OBJDIR), so two workers building the same repo layout in two
-    # worktrees do not share one object directory.
+    # R1 review: objects go to a per-run directory under $TMPDIR, so two
+    # workers building the same repo layout in two worktrees do not share one
+    # object directory. KI-02: the directory is directed with MAKEOBJDIR in
+    # the environment — native make reads it once at startup
+    # (usr.bin/make/main.c setup_CURDIR_OBJDIR); a command-line OBJDIR=
+    # assignment is ignored and the binary lands in ./obj or the source
+    # directory instead, so the existence check below could never pass.
     AWGCTL_OBJDIR=$(mktemp -d "${TMPDIR:-/tmp}/awg-awgctl-obj.XXXXXX") \
         || die "cannot create the awgctl object directory"
     hand_tree_to_builder "$REPODIR/sbin/awgctl"
     hand_tree_to_builder "$AWGCTL_OBJDIR"
     log "Building awgctl (objects in $AWGCTL_OBJDIR)"
-    builder_make "$REPODIR/sbin/awgctl" "OBJDIR=$AWGCTL_OBJDIR" \
+    builder_make "$REPODIR/sbin/awgctl" "ENV:MAKEOBJDIR=$AWGCTL_OBJDIR" \
         || die "awgctl build failed"
     [ -x "$AWGCTL_OBJDIR/awgctl" ] \
         || die "awgctl build produced no binary in $AWGCTL_OBJDIR"

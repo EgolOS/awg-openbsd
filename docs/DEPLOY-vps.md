@@ -11,11 +11,11 @@ installer on a production or remote-only host until trusted build isolation and
 paired recovery have been rehearsed; see `RUNBOOK-sysupgrade.md`.
 
 **Installer walkthrough:** this page covers only what is specific to a VPS.
-Dependencies, preflight, the supported install modes, the first tunnel, the
-full-tunnel firewall/DNS work and paired recovery are in
+Dependencies, the pinned checkout, preflight, the install modes, the first
+tunnel, the full-tunnel firewall/DNS work and recovery are in
 [`INSTALL.md`](INSTALL.md). Read that first; do not start from a one-shot
-`install.sh --all` recipe found elsewhere — at the published pin that mode is
-not supported (see `INSTALL.md` §0 and §3.3).
+`install.sh --all` recipe found elsewhere — at the published pin that mode stops
+in the `awgctl` build and publishes nothing (see `INSTALL.md` §0 and §3.3).
 
 ## 0. Before you start
 
@@ -38,13 +38,15 @@ Log in as `root` (or the provider account), then:
 
 ```sh
 # a normal user with doas beats root ssh (root ssh needs a password here)
-useradd -m -G wheel <user>
-passwd <user>
+user=alice                  # replace with the account name you want
+useradd -m -G wheel "$user"
+passwd "$user"
 
 # key-based ssh only
-mkdir -p /home/<user>/.ssh && chmod 700 /home/<user>/.ssh
-echo '<your public key>' > /home/<user>/.ssh/authorized_keys
-chown -R <user>:<user> /home/<user>/.ssh && chmod 600 /home/<user>/.ssh/authorized_keys
+mkdir -p "/home/$user/.ssh" && chmod 700 "/home/$user/.ssh"
+echo '<your public key>' > "/home/$user/.ssh/authorized_keys"
+chown -R "$user:$user" "/home/$user/.ssh"
+chmod 600 "/home/$user/.ssh/authorized_keys"
 
 echo 'permit persist :wheel' > /etc/doas.conf
 chmod 600 /etc/doas.conf
@@ -60,35 +62,35 @@ Check that you can log in as the new user **before** closing the console.
 ## 2. Keep the stock kernel
 
 `sysupgrade` will overwrite `/bsd`, so keep a copy of what the provider shipped
-and of every kernel you build:
+before the first install. Use the block in [`INSTALL.md`](INSTALL.md) §1.3: it
+creates `/root/kernels` at `0700`, refuses to overwrite existing copies, and
+saves `/bsd`, `/sbin/ifconfig` and `/var/db/kernel.SHA256` together with the
+kernel hash.
 
-```sh
-doas mkdir -p /root/kernels
-doas cp /bsd /root/kernels/bsd-stock-$(uname -r)
-doas cp /sbin/ifconfig /root/kernels/ifconfig-stock-$(uname -r)
-```
-
-To read a kernel hash use `sha256 -q /bsd`; never `sha256 -h /bsd`, which
-overwrites the kernel with a hash line (`INSTALL.md` §1.3).
+To read a kernel hash use `sha256 -q /bsd`; to verify the live kernel against
+the kernel database use `sha256 -C /var/db/kernel.SHA256 /bsd`.
 
 ## 3. Build and install
 
-Follow [`INSTALL.md`](INSTALL.md) §2–§4: create the `_awgbuild` account, run
-`doas sh install.sh --check`, then `--tools-only` followed by `--kernel-only`,
-and reboot. `bash` and the kernel sources are handled by the installer; you
-still need `git` (or the release tarball) to get the tree.
+Follow [`INSTALL.md`](INSTALL.md) §1.4 for the pinned `v0.4.0` checkout, then
+§2–§4: create the `_awgbuild` account, run `doas sh install.sh --check`, then
+`--tools-only` followed by `--kernel-only`, and reboot. `bash` and the kernel
+sources are handled by the installer; you still need `git` to get the tree. The
+`System packages` step prints `Packages OK` even when `pkg_add bash` failed, so
+confirm bash yourself (`pkg_info -e bash`) before using `awg-quick`.
 
 The two-mode subset is the documented route at the published pin because the
-`awgctl` build is still a known dead end there. `install.sh --all` was proven
-end to end only on the unpublished field revision, so it is not an instruction
-this page can give at the pin. A disposable VPS is still a VPS: keep the
+`awgctl` build is still a known dead end there; no installer mode, including
+that subset, has been measured end to end at the pin. `install.sh --all` was
+proven end to end only on the unpublished field revision, so it is not an
+instruction this page can give. A disposable VPS is still a VPS: keep the
 provider console open across the reboot.
 
 ## 4. Firmware / panic behaviour
 
 ```sh
 # a panic should reboot, not drop to the debugger nobody is watching
-echo 'ddb.panic=0' >> /etc/sysctl.conf
+printf 'ddb.panic=0\n' | doas tee -a /etc/sysctl.conf
 doas sysctl ddb.panic=0
 ```
 
@@ -131,11 +133,15 @@ variant and the client file rules (never add `Version` to a client config), is
 `/etc/amnezia/amneziawg/<name>.conf` with mode `0600` and directory `0700`, and
 `awg-quick` lives in `/usr/local/sbin`.
 
-Enable at boot:
+Enable at boot only after the manual test works, by editing the file as root
+(`doas vi /etc/rc.local`) and adding this line before any `exit 0`:
 
-```sh
-echo 'awg-quick up vpn' >> /etc/rc.local     # or a small rc.d script
+```text
+awg-quick up vpn
 ```
+
+(or a small rc.d script). This page does not add it for you; it is a persistent
+change, so remove the line to stop starting the tunnel at boot.
 
 ## 7. Client side
 
@@ -162,14 +168,21 @@ preflight failures, is [`INSTALL.md`](INSTALL.md) §8.
 
 ## 9. Backup and rollback
 
-- Keep `/root/kernels/bsd-<release>` for every release you run; restoring is
-  one `cp` and a reboot.
+- Before the first install keep the stock pair (`/bsd`, `/sbin/ifconfig`,
+  `/var/db/kernel.SHA256`) in `/root/kernels` as [`INSTALL.md`](INSTALL.md) §1.3
+  shows. Those copies are for checking what you have, not for hand-copying a
+  single binary back — the kernel and `ifconfig` are a pair.
 - Keep `/etc/amnezia/amneziawg/*.conf` in your password manager or an
   encrypted store, not in git.
-- The supported rollback is the paired one:
-  `doas sh install.sh --rollback`, then reboot and verify `uname -v` reports
-  `GENERIC.MP` ([`INSTALL.md`](INSTALL.md) §9). Do not restore `/bsd` alone:
-  the kernel and `/sbin/ifconfig` are a pair.
-- On a VPS that does not boot, use the provider console and boot the previous
-  kernel the installer kept (`/bsd.awg-prev.<generation>`); the stock kernel
-  with no `awg` interfaces is a fully working machine.
+- `doas sh install.sh --rollback` returns to the **previous generation**. After
+  `--tools-only` then `--kernel-only` that means the stock kernel with the
+  patched `ifconfig` — the machine boots but has no `awg(4)` device. It is not
+  the stock baseline.
+- For the stock baseline run `doas sh install.sh --uninstall`, then reboot and
+  verify both `/var/db/kernel.SHA256` and `uname -v`
+  ([`INSTALL.md`](INSTALL.md) §9).
+- On a VPS that does not boot, use the provider console and boot
+  `/bsd.awg-prev.<generation>` (recorded in
+  `/var/db/awg-install/manifest`), then run `--rollback`. `/obsd` is the
+  bootloader's fallback kernel, not a ramdisk; the ramdisk for a rescue boot is
+  `/bsd.rd` from the release media.

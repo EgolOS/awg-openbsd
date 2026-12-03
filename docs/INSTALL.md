@@ -32,17 +32,24 @@ may believe:
 
 Consequences you must carry with you:
 
-1. **`install.sh --all` is not a supported command on the published tag.** The
-   published documentation still lists the `awgctl` build defects that stop
-   that mode ([KI-01, KI-02](KNOWN-ISSUES.md)); the repair lives only in the
-   unpublished revision. The one-shot form was proven there, not here. Do not
-   run `--all` on a machine you cannot rebuild.
-2. The supported install at this tag is the **two-mode subset** —
+1. **`install.sh --all` does not complete on the published tag.** It stops in
+   the `awgctl` build with
+   `awgctl.c:2780: error: misleading indentation; statement is not part of the
+   previous 'for' [-Werror,-Wmisleading-indentation]` and exits 1 before
+   anything is published ([KI-01, KI-02](KNOWN-ISSUES.md)). That was measured
+   on a clean OpenBSD 8.0 amd64 guest built from this exact commit, with
+   `_awgbuild` present and the sources already in place: `/bsd`,
+   `/sbin/ifconfig`, `/bsd.booted` and `/var/db/kernel.SHA256` were unchanged
+   afterwards and no AWG binary, header or config directory existed. The repair
+   lives only in an unpublished revision, so do not run `--all` on a machine
+   you cannot rebuild.
+2. The route this page documents at the tag is the **two-mode subset** —
    `--tools-only` then `--kernel-only` — which skips `awgctl` entirely because
    `awg-quick` does not need it.
-3. The two-mode subset is the **documented** route at this tag. It has not been
-   measured at this tag, so treat your first install as a lab step and keep the
-   console and the backup from §1.
+3. That subset is **documented, not measured, at this tag.** No installer mode
+   has completed end to end from `v0.4.0` on OpenBSD, so treat your first install
+   as a lab step, keep the console (§1.1) and the backup (§1.3), and do not read
+   this page as a validation report.
 4. Nothing here claims throughput, soak behaviour, a second concurrent client,
    or a native test-suite run. Those are listed as not run in
    [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md).
@@ -72,8 +79,9 @@ that boot-time `reorder_kernel(8)` uses. Measured on OpenBSD 8.0/amd64 with the
 | Previous relink set kept until the next generation commits | the same again |
 
 Budget roughly **2.2 GB free** on the filesystem holding `/usr`, plus the same
-order on the object filesystem. The installer checks free space before it
-compiles and refuses to publish a relink set that does not fit.
+order on the object filesystem. The installer prints the free space before it
+compiles, and refuses to publish a relink set when its filesystem cannot hold
+the set plus 100 MB.
 
 Create the unprivileged account that compiles (root fetches and installs, this
 account runs `config`/`make`):
@@ -89,7 +97,11 @@ that subtree to the builder. You can point the build elsewhere with
 `BSDOBJDIR=<dir>`.
 
 `bash` is the only package the tunnel tools need (`awg-quick` is a bash
-script); the installer runs `pkg_add bash` if it is missing. Kernel and
+script); the installer runs `pkg_add bash` if it is missing. That fetch is best
+effort: if `pkg_add` fails (offline host, unreachable mirror) the installer
+still prints `Packages OK` and carries on, so `Packages OK` does **not** prove
+bash is present. Check it yourself with `pkg_info -e bash` (or
+`command -v bash`); without bash, `awg-quick` cannot run at all. Kernel and
 `ifconfig` sources are downloaded from the OpenBSD CDN and verified against the
 release's signed `SHA256` list with `signify(1)` — no manual source setup.
 
@@ -97,85 +109,110 @@ release's signed `SHA256` list with `signify(1)` — no manual source setup.
 
 The installer stages and verifies its artifacts, and keeps its own
 generation-stamped backups under `/bsd.awg-prev.<gen>`,
-`/sbin/ifconfig.awg-prev.<gen>` and `/var/db/awg-install/manifest`. Take your
-own copy as well, so recovery does not depend on the installer having finished:
+`/sbin/ifconfig.awg-prev.<gen>`, `/usr/include/net/if_awg.h.awg-prev.<gen>`,
+`/var/db/kernel.SHA256.awg-prev.<gen>` and `/var/db/awg-install/manifest`. Take
+your own copy as well, so recovery does not depend on the installer having
+finished. One root shell does the whole set: the directory is `0700`, an
+existing destination is refused rather than overwritten, and the checksum is
+written with noclobber (`set -C`):
 
 ```sh
-doas mkdir -p /root/kernels
-doas cp /bsd /root/kernels/bsd-stock-$(uname -r)
-doas cp /sbin/ifconfig /root/kernels/ifconfig-stock-$(uname -r)
-doas sha256 -q /bsd > /root/kernels/bsd-stock-$(uname -r).sha256
+doas sh -c 'set -eu; umask 077
+  d=/root/kernels; mkdir -p "$d"; chmod 700 "$d"
+  r=$(uname -r)
+  keep() { if [ -e "$2" ]; then echo "refusing to overwrite $2" >&2; exit 1; fi; cp -p "$1" "$2"; }
+  keep /bsd "$d/bsd-stock-$r"
+  keep /sbin/ifconfig "$d/ifconfig-stock-$r"
+  keep /var/db/kernel.SHA256 "$d/kernel.SHA256-stock-$r"
+  set -C
+  sha256 -q /bsd > "$d/bsd-stock-$r.sha256"'
 ```
 
-> **Never run `sha256 -h /bsd`.** `-h` names the *output* file, so that command
-> overwrites `/bsd` with a hash line and leaves the machine unbootable. To read
-> a hash use `sha256 -q /bsd`, or verify against the kernel database with
-> `sha256 -C /var/db/kernel.SHA256 /bsd`.
+`/var/db/kernel.SHA256` is the integrity record that boot-time relinking and
+`syspatch(8)` check, so a recovery copy that omits it can report a mismatch
+later. To read a kernel hash use `sha256 -q /bsd`; to verify the running kernel
+against the database use `sha256 -C /var/db/kernel.SHA256 /bsd`.
 
 Do not store tunnel configs (private keys, PSKs) in git or in an unencrypted
 backup. Keep them in a password manager or an encrypted store.
 
-## 2. Preflight: a read-only check
+### 1.4 Get the pinned tree
 
-The preflight changes nothing on the kernel, `/sbin/ifconfig` or the firewall.
-It does create `/var/db/awg-install/` (the lock lives there) and it needs root:
-
-```sh
-doas sh install.sh --check
-```
-
-A first run on a machine without kernel sources looks like this (values vary):
-
-```text
-──── Pre-flight check ────
-os            : OpenBSD 8.0 (amd64)
-signify key   : /etc/signify/openbsd-80-base.pub
-kernel source : not present, would be downloaded to /usr/src/sys
-ifconfig src  : not present, would be downloaded
-running kernel: GENERIC.MP#...
-manifest      : no /var/db/awg-install/manifest yet (nothing installed by this installer)
-ifconfig awg  : no awgversion support (--tools-only adds it)
-rollback      : none yet (the first install keeps the current pair)
-build user    : _awgbuild
-src trust     : untrusted: /usr/src/sys does not exist (/usr/src/sys)
-disk free     : 39.0G
-
-plan: fetch+verify sources as root, hand the verified tree to the build user,
-      config AWG.MP + make as that user, verify the artifact, stage it,
-      back up /bsd + /sbin/ifconfig as a pair, install, reboot.
-
-result: a precondition above would fail — fix it before running --kernel-only
-```
-
-Read the lines, not only the exit status. On a fresh machine the source tree
-does not exist yet, so `src trust` is reported as untrusted and the exit status
-is 1 — the installer is about to create that tree, so this is expected before
-the first build. What must be clean on a first run:
-
-- `os` reports `OpenBSD 8.0 (amd64)`; another architecture is refused.
-- `signify key` names an existing `/etc/signify/openbsd-80-base.pub`. If it is
-  `MISSING`, source verification cannot work and the build will refuse.
-- `build user` names the account you created in §1. If `_awgbuild` does not
-  exist, the preflight stops with `ERROR: build user _awgbuild does not exist`
-  before printing the plan.
-- `disk free` is in the range from §1.2.
-
-On later runs — after an install, or before an upgrade — the same command
-reports the manifest, the installed/backup pair and the relink state, and ends
-with `result: ready` when every precondition passes. `rollback: pair present`
-is the line that tells you §9 is available; a `PARTIAL` line means only one
-half of the pair exists.
-
-## 3. Install at this tag: two modes, in this order
-
-Run both from the repository checkout, as root. There is no need to reboot
-between them; the reboot is after the kernel mode.
+Everything after this point runs from a checkout of the pinned commit, not from
+the default branch. `git` is not in the base system:
 
 ```sh
 doas pkg_add git
 git clone https://github.com/EgolOS/awg-openbsd
 cd awg-openbsd
+git -c advice.detachedHead=false checkout --detach v0.4.0
+[ "$(git rev-parse HEAD)" = 95573ed79893728fa089c0cbc38886eff59fd075 ] \
+  && echo "pinned tree OK" || echo "WRONG COMMIT — stop here"
 ```
+
+The tag must resolve to `95573ed79893728fa089c0cbc38886eff59fd075`. If the last
+line prints anything other than `pinned tree OK`, stop: you are on whatever the
+tag or the default branch points at now, and no command below has been checked
+against that tree. (`--detach` pins you to the commit instead of a branch that
+can move under you.) Stay in this directory for §2–§9.
+
+## 2. Preflight: a read-only check
+
+The preflight changes nothing on the kernel, `/sbin/ifconfig` or the firewall.
+It does create `/var/db/awg-install/` (the lock lives there) and it needs root.
+Run it from the checkout made in §1.4:
+
+```sh
+doas sh install.sh --check
+```
+
+There are three first-install outcomes; only the last prints `ready`:
+
+| Situation | What it prints | Exit |
+|---|---|---|
+| `_awgbuild` does not exist | the header lines, then `ERROR: build user _awgbuild does not exist — create it first: useradd -s /sbin/nologin _awgbuild`; no plan | 1 |
+| account exists, `/usr/src/sys` absent (a stock host) | the header, `build user : _awgbuild`, then `readlink: /usr/src/sys: No such file or directory`; no `src trust` line and no plan | 1 |
+| `/usr/src/sys` present and verified | `build user`, `src trust`, `ifconfig trust`, `disk free`, the plan, then `result: ready` | 0 |
+
+The middle row is the normal fresh-host result: `--check` cannot evaluate tree
+trust before the tree exists, so it exits 1 instead of printing a plan. That is
+not a blocker for the install — `--tools-only` fetches its own `ifconfig`
+sources and `--kernel-only` fetches and verifies the kernel sources itself.
+Act on the first row only if the cause is real (create the account); a
+`MISSING` signify key or a non-amd64 machine is a genuine stop.
+
+A completed run ends like this (the disk figure is from a small guest):
+
+```text
+build user    : _awgbuild
+src trust     : trusted (/usr/src/sys)
+ifconfig trust: trusted (/usr/src/sbin/ifconfig)
+disk free     : 806M
+
+plan: fetch+verify sources as root, hand the verified tree to the build user,
+      config AWG.MP + make as that user, verify the artifact, stage it,
+      back up /bsd + /sbin/ifconfig as a pair, install, reboot.
+
+result: ready
+```
+
+`disk free` is `df -h /` — the root filesystem, human units — and it is
+**informational**. `--check` does not compare it with the ~2.2 GB budget and can
+print `result: ready` below that figure; the budget is enforced later, when the
+kernel mode runs and sizes the relink set (§1.2, §3.2). Also note that the
+`running kernel` line is still `GENERIC.MP` at this point.
+
+Later runs — after an install, or before an upgrade — add `manifest`,
+`kernel sha256`, `relink objects` and `ifconfig sha` lines. `rollback: pair
+present` says §9 has a pair to return to; a `PARTIAL` line means only one half
+exists and `--rollback` would need `--rollback-kernel-only`, which is not a
+paired restore.
+
+## 3. Install at this tag: two modes, in this order
+
+Run both from the tag checkout you made in §1.4 (`pwd` should be the
+`awg-openbsd` directory), as root. There is no need to reboot between them; the
+reboot is after the kernel mode.
 
 ### 3.1 Tools first (fast, no reboot)
 
@@ -188,10 +225,11 @@ the driver header `/usr/include/net/if_awg.h`, and `/usr/local/sbin/awg-quick`.
 It builds no kernel and no `awgctl`, so it cannot hit the `awgctl` defect. It
 takes a few minutes plus the `ifconfig` build.
 
-Expected shape of the output: a `──── System packages ────` step (installs
-`bash` if missing), an `ifconfig` build, the patched binary and header recorded
-with the backup pair, then a final `AmneziaWG install complete` banner followed
-by:
+Expected shape of the output: a `──── System packages ────` step (it attempts
+`pkg_add bash` if bash is missing, and prints `Packages OK` even when that
+attempt failed — check `pkg_info -e bash` yourself, §1.2), an `ifconfig` build,
+the patched binary and header recorded with the backup pair, then a final
+`AmneziaWG install complete` banner followed by:
 
 ```text
 Tools installed. Place your config:
@@ -240,18 +278,28 @@ the interface entirely through `ifconfig(8)`.
 
 ## 4. Verify the install before touching a config
 
+Reboot only after a kernel mode that ended with `REBOOT REQUIRED`, and only when
+the run itself reported success. Tools mode does not need a reboot, and a failed
+run must not be followed by a blind one (§9.4):
+
 ```sh
 doas reboot
 ```
 
-After the machine comes back:
+After the machine comes back, as your normal account:
 
 ```sh
-uname -v                             # must name AWG.MP, not GENERIC.MP
-ifconfig awg0 create && ifconfig awg0 destroy
-strings /sbin/ifconfig | grep -c awgkey   # 3
+uname -v                                        # must name AWG.MP, not GENERIC.MP
+doas sh -c 'ifconfig awg0 create && ifconfig awg0 destroy'
+strings /sbin/ifconfig | grep -c awgkey         # 3
 ls -l /usr/local/sbin/awg-quick
+doas sh install.sh --check                      # result: ready, sha lines match
 ```
+
+The interface test creates an `awg0` device and immediately destroys it. It
+needs root, so both halves run inside one `doas sh -c`; if `create` succeeds and
+`destroy` fails, the device is left behind with no configuration — remove it
+with `doas ifconfig awg0 destroy` before continuing.
 
 What each result means:
 
@@ -261,6 +309,7 @@ What each result means:
 | `ifconfig awg0 create` | succeeds; `destroy` succeeds | the kernel has no `awg(4)` pseudo-device, or the old kernel is still running |
 | `grep -c awgkey` | `3` | the patched `ifconfig` did not land; without it, no AWG parameter can be set |
 | `awg-quick` | present and executable in `/usr/local/sbin` | the tools mode did not complete |
+| `install.sh --check` | `kernel sha256` and `ifconfig sha` match, `rollback: pair present` | the live pair and the manifest disagree — do not start a tunnel; §9 |
 
 On the two-mode path `awgctl` is expected to be **absent** from
 `/usr/local/sbin`. That is not a failure; see §5.
@@ -271,7 +320,7 @@ On the two-mode path `awgctl` is expected to be **absent** from
 |---|---|---|
 | `ifconfig(8)` (patched) | the OS tool, extended with `awgkey`, `awgpeer`, `awgjc`, … | the actual configuration surface. Every AWG parameter is an `ifconfig` parameter. |
 | `awg-quick` | bash script in `/usr/local/sbin` | reads `/etc/amnezia/amneziawg/<name>.conf`, allocates the interface, sets keys/peers/routes/MTU/DNS, and tears it down. It calls `ifconfig` and `route`; it does not implement the protocol. |
-| `awgctl` | optional management CLI, built only by `--all` | an alternative admin path (`up`/`down`/`show`/`set`). Not needed for the `awg-quick` path, and not installed by the two supported modes at this tag. |
+| `awgctl` | optional management CLI, built only by `--all` | an alternative admin path (`up`/`down`/`show`/`set`). Not needed for the `awg-quick` path, and not installed by either mode this page uses. |
 
 Use `awg-quick` for the normal lifecycle and `ifconfig awgN` for inspection.
 Both read the same kernel state; `awg-quick show` is a formatted view of
@@ -311,21 +360,27 @@ doas sh tools/gen-config.sh \
 It writes an exclusive `0600` file and refuses to overwrite an existing one.
 The file contains **two configs in one file** — a server block introduced by
 `# server:` and a client block introduced by `# client` — which must be split
-before either can be used. On the server:
+before either can be used. The directory, the split and the file modes come from
+one root shell: `umask 077` makes both new files `0600`, and `set -C` makes a
+redirect onto an existing `vpn.conf` or `phone.conf` fail instead of overwriting
+it:
 
 ```sh
-doas mkdir -p /etc/amnezia/amneziawg
-doas chmod 700 /etc/amnezia/amneziawg
-doas awk '/^# server:/{s=1;next} /^# client/{s=0} s' /root/pair.conf \
-    > /etc/amnezia/amneziawg/vpn.conf
-doas awk '/^# client/{s=1;next} s' /root/pair.conf > /root/phone.conf
-doas chown root:wheel /etc/amnezia/amneziawg/vpn.conf /root/phone.conf
-doas chmod 600 /etc/amnezia/amneziawg/vpn.conf /root/phone.conf
+doas sh -c 'umask 077
+  d=/etc/amnezia/amneziawg
+  mkdir -p "$d"; chmod 700 "$d"
+  set -C
+  awk "/^# server:/{s=1;next} /^# client/{s=0} s" /root/pair.conf > "$d/vpn.conf"
+  awk "/^# client/{s=1;next} s" /root/pair.conf > /root/phone.conf'
 ```
 
+If a destination already exists, that redirect fails with a cannot-create /
+cannot-overwrite error and the existing file is left untouched — move the old
+file aside deliberately rather than letting a split overwrite live keys.
+
 `vpn.conf` is the server half. `phone.conf` is the client half and holds a
-private key: move it to the device over a channel you trust, then remove it
-from the server.
+private key: keep it in `/root` (0700) until it is imported (§6.3).
+`/root/pair.conf` contains both private keys.
 
 ### 6.2 Make the client file a split-tunnel file
 
@@ -334,7 +389,10 @@ test, change only the client's `AllowedIPs` line:
 
 ```sh
 doas sed -i '' 's|^AllowedIPs = 0.0.0.0/0$|AllowedIPs = 10.8.0.0/24|' /root/phone.conf
+doas chmod 600 /root/phone.conf
 ```
+
+(`sed -i` rewrites the file, so the mode is set again explicitly.)
 
 Leave the server's `AllowedIPs = 10.8.0.2/32` alone — that is the peer address,
 not a route. Do **not** add a `DNS` line yet: split tunnel keeps the existing
@@ -353,6 +411,13 @@ from the field record:
 - The obfuscation values (`Jc`, `Jmin`, `Jmax`, `S1`, `S2`, `H1`–`H4`) must
   match the server exactly. They come from the same generated pair; do not mix
   halves from two runs.
+
+Once the profile is imported and the client has the file, remove the server's
+copies — `/root/pair.conf` holds both private keys:
+
+```sh
+doas rm -f /root/phone.conf /root/pair.conf
+```
 
 ### 6.4 Bring it up and verify
 
@@ -501,21 +566,27 @@ ends the search at the first match, and the wrong order produces the classic
 
 ### 7.4 Start at boot
 
-After the manual test works, add the tunnel to `/etc/rc.local`:
+This is optional, and this page does not switch it on for you. After the manual
+test works, add the tunnel to `/etc/rc.local` deliberately — edit the file as
+root (`doas vi /etc/rc.local`), put this line before any `exit 0`, and keep the
+config file `0600`:
 
-```sh
-echo 'awg-quick up vpn' >> /etc/rc.local
+```text
+awg-quick up vpn
 ```
 
 Alternatively use `/etc/hostname.awg0` with the same parameters; both configure
-the same interface through `ifconfig`. Keep the config file `0600` either way.
+the same interface through `ifconfig`, and `ifconfig awg0 down` then stops it.
+Whichever you choose, it is a persistent change: remove the line (or the
+hostname file) to stop starting the tunnel at boot.
 
 ## 8. Symptom → check
 
 | Symptom | First check | Usual cause / action |
 |---|---|---|
-| `install.sh --check` ends `result: a precondition above would fail` on a fresh host | the `src trust` line | `/usr/src/sys` does not exist yet; expected before the first build if arch, signify key, build user and disk are clean |
+| `install.sh --check` exits 1 on a fresh host with `readlink: /usr/src/sys: No such file or directory` | the `kernel source` and `src trust` context (§2) | `/usr/src/sys` does not exist yet; expected before the first build — the installer fetches its own sources, so this is not a blocker |
 | Preflight stops with `build user _awgbuild does not exist` | `id _awgbuild` | create it (§1.2); the installer refuses to compile as root without `--allow-root-build` |
+| `awg-quick: bash: not found` (or similar) | `pkg_info -e bash` | `pkg_add` failed silently with `Packages OK`; install bash from a reachable mirror before using `awg-quick` |
 | `uname -v` still says `GENERIC.MP` after reboot | bootloader output, `/bsd` timestamp | the kernel was not published or another kernel booted; see §9 |
 | `ifconfig awg0 create` → `bad value` / no `awg` device | `uname -v`, `strings /sbin/ifconfig \| grep -c awgkey` | wrong kernel or unpatched `ifconfig`; reinstall the missing half — they are a pair |
 | No handshake (`latest handshake` never appears) | server `awg-quick show vpn`, client config | obfuscation values differ, endpoint/port wrong, or UDP blocked on the path |
@@ -525,66 +596,110 @@ the same interface through `ifconfig`. Keep the config file `0600` either way.
 | `awg-quick show` prints nothing / `no active awg interfaces` | `ifconfig -a \| grep awg` | tunnel is down, or the config file name does not match the interface |
 | Machine does not come back after a change | console | boot the previous kernel and roll back the pair — §9 |
 
-## 9. Paired recovery
+## 9. Recovery: previous generation, stock baseline, boot media
 
-The kernel, `/sbin/ifconfig`, `/usr/include/net/if_awg.h`, the optional
-`awgctl` and `/var/db/kernel.SHA256` are installed and rolled back as one
-generation-stamped pair. Restore them together; restoring only `/bsd` leaves a
-kernel and a management tool that may not match.
+Three different recoveries are easy to conflate. Pick by what you need:
 
-### 9.1 Normal rollback (machine boots)
+| Goal | Route |
+|---|---|
+| Undo the **last** publishing mode | `install.sh --rollback` (§9.1) |
+| Return to the **pre-install stock baseline** | `install.sh --uninstall` (§9.3) |
+| The machine does not boot at all | console; previous kernel or install media (§9.2) |
+
+The unit of recovery is one **generation**: `/bsd`, `/sbin/ifconfig`,
+`/usr/include/net/if_awg.h`, `/usr/local/sbin/awgctl` (when present),
+`/var/db/kernel.SHA256`, and the KARL relink objects. Every publishing mode
+takes its own generation *before* it changes anything, so the two-mode install
+is **two generations**: after `--tools-only` then `--kernel-only`, generation 1
+is the stock pair and generation 2 is the state before the kernel mode — a stock
+`/bsd` **and the already-patched `/sbin/ifconfig`**.
+
+### 9.1 Roll back the last transaction (machine boots)
 
 ```sh
 doas sh install.sh --rollback
 doas reboot
 ```
 
-After the reboot:
+`--rollback` restores exactly the generation recorded as `backup_generation` in
+the manifest, as a set, plus its relink objects, and rewrites the
+installed-pair record. It does not walk back further and it does not rebuild a
+stock tool. After the reboot, verify:
 
 ```sh
-uname -v        # must now report GENERIC.MP, not AWG.MP
+uname -v                                   # GENERIC.MP after a kernel rollback
+doas sha256 -C /var/db/kernel.SHA256 /bsd  # live kernel matches the database
+doas sh install.sh --check                 # kernel sha / ifconfig sha match, pair present
 ```
 
-> The rollback path prints two wrong messages (KI-05): an empty value in the
-> relink warning, and a final `REBOOT REQUIRED to load the AWG kernel` banner
-> that belongs to an install. The action is correct; verify the result with
-> `uname -v`, not with the banner.
+What you get depends on what you are undoing:
 
-Check the pair afterwards with `doas sh install.sh --check`: the manifest and
-the `rollback` line should describe the stock baseline, not a partial pair.
+- after a single `--tools-only`, the previous generation is the stock pair;
+- after `--tools-only` then `--kernel-only`, it is the stock `/bsd` with the
+  **patched** `/sbin/ifconfig`. The machine boots and `/sbin/ifconfig` works,
+  but the tunnel does not: the running kernel has no `awg(4)` device. That is a
+  return to the previous generation, not to stock — for stock, use §9.3.
 
-### 9.2 The machine does not boot
+> KI-05: the rollback path prints an empty value in its relink warning and a
+> final `REBOOT REQUIRED to load the AWG kernel` banner that belongs to an
+> install. The action itself is correct; judge it by `uname -v`, `sha256 -C` and
+> `install.sh --check`, not by the banner.
 
-Use the console. At the OpenBSD boot prompt, boot the kernel the installer kept
-as `/bsd.awg-prev.<generation>` (the generation is recorded in
-`/var/db/awg-install/manifest`):
+### 9.2 If the machine does not boot
+
+Use the console. When the kernel publish completed, the installer printed the
+exact fallback line; at the boot prompt use the same shape:
 
 ```text
-boot> boot bsd.awg-prev.1
+boot> boot /bsd.awg-prev.<generation>
 ```
 
-Substitute the generation that exists. That gets you a shell on the previous
-kernel; then run the paired rollback from that boot and reboot normally. Do not
-copy single binaries around by hand — the pair matters.
+The generation is `backup_generation=` in `/var/db/awg-install/manifest`. That
+boots the kernel kept for the transaction; from there, `--rollback` (§9.1)
+restores the matching pair.
 
-If the previous kernel is also unusable, boot the ramdisk kernel (`/obsd`,
-always present on OpenBSD) and restore your own copies from §1.3:
+`/obsd` is not a rescue ramdisk. It is the bootloader's fallback kernel. On this
+install path the kernel publish hard-links it to the generation backup
+(`ln -f … /obsd`, creating it if it is missing), and `--uninstall` removes it
+again if it was not there before the install. The ramdisk is `/bsd.rd`, on the
+install media — use that, not `/obsd`, when nothing else boots.
+
+If no previous kernel works, boot `bsd.rd` from the same release media and use
+`--uninstall` (§9.3) once the system is up. Do not hand-copy single binaries
+into `/bsd` or `/sbin/ifconfig`: a kernel restored without its
+`/var/db/kernel.SHA256` entry and a matching `ifconfig` is exactly the
+half-pair state this section exists to avoid. The copies from §1.3 are for
+authenticating what you have (`sha256 -q` against the saved hash), not for an
+ad-hoc copy that bypasses the pair.
+
+### 9.3 Restore the stock baseline
 
 ```sh
-cp /root/kernels/bsd-stock-8.0 /bsd
-cp /root/kernels/ifconfig-stock-8.0 /sbin/ifconfig
+doas sh install.sh --uninstall
+doas reboot
 ```
 
-### 9.3 Removing the install
+`--uninstall` authenticates generation 1 against the pre-install inventory it
+recorded before the first change (kernel, `ifconfig` and `kernel.SHA256`
+hashes), restores that generation as a set, and fails closed — preserving the
+recovery data — if the baseline is missing or does not match. It then removes
+`awg-quick`, `awgctl.8`, the `.awg-prev` generations and the install DB record,
+and restores `/obsd` (or removes it if it was not there before the install).
+User configs are preserved unless you pass `--purge-configs`, which deletes
+`/etc/amnezia/amneziawg` and must be a deliberate choice.
 
-`install.sh --uninstall` restores the stock baseline through the same paired
-machinery, then removes `awg-quick`, `awgctl.8`, the `.awg-prev` generations,
-the config directory and the install DB record. It preserves user configs by
-default and fails closed if the stock baseline cannot be authenticated.
 A full install → upgrade → uninstall round trip has **not** been run on the
-published tag (see `KNOWN-ISSUES.md`), so rehearse it on a disposable system
-first. `--purge-configs` also deletes the config directory and must be a
-deliberate decision.
+published tag (see [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md)), so rehearse it on a
+disposable system first.
+
+### 9.4 When a recovery command fails
+
+Do not reboot on a failed recovery. The installer restores a generation as a
+set or reports that it did not; its error line names the state (`state: nothing
+written`, or the member that was applied). Stay on the running system or the
+console, capture the output and the `Log:` path the run prints at the end, and
+fix the cause first. A reboot after a half-applied restore is how a bootable
+machine turns into a console-only one.
 
 ## 10. Where to go next
 

@@ -42,9 +42,11 @@ tools/awg-config-gen check "$HOME/awg/awg0.laptop.conf" --manifest "$HOME/awg/aw
 <!-- /awg-gen-example:quick-start -->
 
 The four commands above run in order, verbatim, as an ordinary user. They are
-not a transcription of a tested run: `make check-tests` extracts this block from
-this page and executes it into a scratch `$HOME`, so the commands you copy and
-the commands that are tested are the same bytes. Two things the example is
+not a transcription of a tested run: `make check-tests` reads this block off
+this page, accepts only these four `tools/awg-config-gen` command lines —
+anything else is refused before anything runs — and starts the generator
+itself into a scratch `$HOME`, so the arguments you copy and the arguments
+that are tested are the same. Two things the example is
 deliberately doing:
 
 - **A `/24`, not a `/30`.** A `/30` has exactly two usable hosts — the server and
@@ -229,7 +231,7 @@ python3 tools/tests/test_awg_config_gen.py
 python3 tools/tests/test_awg_config_gen_guide.py
 ```
 
-83 + 7 tests, both discovered by `make check-tests`. The first file covers
+83 + 10 tests, both discovered by `make check-tests`. The first file covers
 golden bytes per profile, RFC 7748 vectors, allocator and exclusion behaviour,
 and negative cases (inverted `H` ranges, 3.1 fields in a legacy profile,
 duplicate addresses, tampered keys, `--dual-stack` without a v6 subnet, endpoint
@@ -243,8 +245,9 @@ must still appear there, as a comment, because a snippet that silently stops
 telling the operator to enable forwarding is its own quiet failure.
 
 The second file does not restate any command. It reads the marked block out of
-the Quick start above and runs those bytes — `new`, `peer`, and a `check` of
-each client file — into a scratch `$HOME`, then asserts the first peer's client
+the Quick start above and runs those four commands — `new`, `peer`, and a
+`check` of each client file — into a scratch `$HOME`, refusing any line that is
+not one of them before anything starts. It then asserts the first peer's client
 file and the server private key are unchanged after the second peer was added.
 Comparisons are digests and messages are scrubbed, so the run proves key
 preservation without printing a key.

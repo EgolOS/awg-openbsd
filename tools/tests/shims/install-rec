@@ -76,12 +76,18 @@ if fail and os.path.basename(dst.rstrip("/")) == fail:
 
 if d:
     os.makedirs(staged, exist_ok=True)
+    os.chmod(staged, int(mode, 8))
 else:
     parent = os.path.dirname(staged)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    shutil.copy(src, staged)
-os.chmod(staged, int(mode, 8))
+    # Stage into a sibling and rename. Copying straight onto `staged` fails with
+    # EACCES when an earlier step already installed the destination read-only,
+    # which is what the second half of a re-install does.
+    tmp = staged + ".install-rec.tmp"
+    shutil.copy(src, tmp)
+    os.chmod(tmp, int(mode, 8))
+    os.replace(tmp, staged)
 
 with open(os.environ.get("INSTALL_RECORD", "/dev/null"), "a") as f:
     f.write("%s\t%s\t%s\t%s\t%s\t%s\n"

@@ -1,2 +1,12 @@
 #!/bin/sh
-printf "\x7fELF"
+# ELF magic (7f 45 4c 46) for install.sh's verify_kernel_artifact, which reads
+# these bytes with `dd bs=4 count=1 | od -An -tx1` and compares to 7f454c46.
+#
+# The escape must be the POSIX octal \177, not bash's \x7f: this shim is
+# #!/bin/sh, and /bin/sh is dash on Ubuntu (the GitHub runner), where dash's
+# printf has no \xHH escape and emits the literal text "\x7fELF". The gate then
+# died with "is not an ELF file" mid-publish, publish_abort rolled the pair back
+# and every staging test saw rc=20 — green on Fedora (/bin/sh is bash), red on
+# the runner. Octal is what POSIX printf(1) specifies, so it holds on dash,
+# bash, ksh and the real OpenBSD sh.
+printf '\177ELF'

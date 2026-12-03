@@ -249,13 +249,16 @@ rather than those two rows.
 `docs/RELEASE-NOTES.md` states that `make check` passes on the Linux host the
 candidate was prepared on. The green run (138 tests, 1 skipped) is recorded at
 the earlier integration pin in its original environment. At the release tag the
-same suite is red on a Linux host — 411 tests, 13 failures, 5 errors, 1 skipped —
-and the identical set fails at the locally prepared revision, so this is not read
-as a candidate regression. The failures are four unrelated groups: 11 stale line
+same suite is red on a Linux host — 405 tests, 15 failures, 7 errors, 1 skipped
+(observed 2026-12-03) — and the identical set fails at the locally prepared
+revision. With the configuration generator's 77 tests added the suite is 482
+tests, 15 failures, 6 errors, 2 skipped: the failing groups are the same ones,
+so none of this is new. The failures are four unrelated groups: 11 stale line
 anchors into the release notes (KI-11), the `awgctl`/`ifconfig` build-fixture
 tests, four `awgctl` name-bound tests expecting wording the binary no longer
 prints, and one allocation-trace expectation. **The suite has never been executed
-on OpenBSD**, the OS it targets.
+on OpenBSD**, the OS it targets. The CI `Checks` job runs this same target and is
+red for these reasons; its secret-scan gate is a separate job and is clean.
 
 *Workaround:* treat the host gate as a repo-consistency gate, not as target-OS
 validation.

@@ -189,6 +189,39 @@ def external_registry() -> Dict[str, dict]:
     return entries
 
 
+HISTORICAL_DOCS_SECTION = "## Historical-provenance documents"
+HISTORICAL_MARKER = "preparation repository"
+
+
+def historical_provenance_docs() -> Dict[str, str]:
+    """Parse the `## Historical-provenance documents` table: path -> reason.
+
+    These are carried-over build documents whose commit identifiers were
+    written in the private repository the release was prepared in. They are
+    reported as historical and are NOT counted as current evidence, and the
+    declaration only applies when the document itself says so in prose.
+    """
+    docs: Dict[str, str] = {}
+    if not EXTERNAL_REFS_FILE.exists():
+        return docs
+    inside = False
+    for line in EXTERNAL_REFS_FILE.read_text().splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            inside = stripped == HISTORICAL_DOCS_SECTION
+            continue
+        if not inside or not stripped.startswith("|"):
+            continue
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        if len(cells) < 2:
+            continue
+        names = re.findall(r"`([^`]+)`", cells[0])
+        if not names:
+            continue
+        docs[names[0]] = cells[1]
+    return docs
+
+
 def classify_commit(sha: str, relpath: str = "", line_context: str = "") -> Tuple[str, str]:
     """Return (state, detail) where state is resolved / external / missing.
 
@@ -608,6 +641,7 @@ def main() -> int:
               "(or use `fetch-depth: 0` in CI).", file=sys.stderr)
         return 1
 
+    historical_doc_hits: List[tuple] = []
     all_citations = []
     scanned = 0
     for f in SCAN_FILES:
@@ -630,6 +664,20 @@ def main() -> int:
     print(f"Scanned {scanned} files, found {len(all_citations)} citations.")
     print("-" * 80)
 
+    historical_docs = historical_provenance_docs()
+    historical_docs_bad = []
+    for doc_path, reason in historical_docs.items():
+        doc_file = REPO_ROOT / doc_path
+        if not doc_file.exists():
+            historical_docs_bad.append(f"{doc_path}: declared historical, but no such file")
+        elif HISTORICAL_MARKER not in doc_file.read_text():
+            historical_docs_bad.append(
+                f"{doc_path}: declared historical, but the document does not say its "
+                f"identifiers come from the {HISTORICAL_MARKER}"
+            )
+        elif not doc_path.startswith("docs/"):
+            historical_docs_bad.append(f"{doc_path}: only docs/ may be declared historical")
+
     failed = []
     historical = []
     external_info = []
@@ -650,12 +698,17 @@ def main() -> int:
         elif state == "external":
             declared_external.append((filepath, citation, line_no, detail))
             status = "e"
+        elif state == "missing" and relpath in historical_docs:
+            status = "h"
+            detail = (f"historical provenance ({historical_docs[relpath]}); "
+                      f"not resolvable here and not counted as current evidence")
+            historical_doc_hits.append((filepath, citation, line_no))
         else:
             status = "✓" if state in ("ok", "resolved") else "✗"
         print(f"{status} {filepath}:{line_no} [{cite_type}] {citation} — {detail}")
         if state in ("ok", "resolved") and "historical" in detail and cite_type != "external-branch-commit":
             historical.append((filepath, citation, line_no))
-        if state == "missing" and cite_type != "external-branch-commit":
+        if state == "missing" and cite_type != "external-branch-commit" and relpath not in historical_docs:
             failed.append((filepath, cite_type, citation, line_no, detail))
 
     print("-" * 80)
@@ -673,6 +726,17 @@ def main() -> int:
         for filepath, citation, line_no, detail in declared_external:
             print(f"  e {filepath}:{line_no} {citation} — {detail}")
         print("-" * 80)
+
+    if historical_doc_hits:
+        print(f"Historical-provenance citations (declared, not current evidence): "
+              f"{len(historical_doc_hits)}")
+        for filepath, citation, line_no in historical_doc_hits[:5]:
+            print(f"  h {filepath}:{line_no} {citation}")
+        if len(historical_doc_hits) > 5:
+            print(f"  h … {len(historical_doc_hits) - 5} more")
+        print("-" * 80)
+
+    failed.extend(("docs/EXTERNAL-REFS.md", "registry", "", 0, p) for p in historical_docs_bad)
 
     registry_problems = validate_registry(referenced)
     if registry_problems:

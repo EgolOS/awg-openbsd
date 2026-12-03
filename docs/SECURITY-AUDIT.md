@@ -807,3 +807,7 @@ AWG-014/029 as deferred blockers.
   record): `awg-openbsd.patch` was stale by 67 lines and `generate-patch.sh --check` now gates
   drift; `tools/lab/install.conf.example` used autoinstall keywords that do not exist, so the
   documented lab install produced no user and no ssh.
+
+---
+
+**Identifiers.** Commit identifiers in this document name commits in the private preparation repository the release was built in. That history was not published, so they do not resolve here: they are recorded as provenance, not as current evidence, and `make check-citations` reports them as such.

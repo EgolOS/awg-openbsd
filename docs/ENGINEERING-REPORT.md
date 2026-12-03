@@ -365,3 +365,7 @@ negative gates, legacy + 3.1 interop, and the 1-vCPU performance baseline —
 remain NOT TESTED for this tree; the native install card is blocked behind
 the VM-lab chain. The release notes' limitations table is the authoritative
 list; this section does not add capability claims beyond it.
+
+---
+
+**Identifiers.** Commit identifiers in this document name commits in the private preparation repository the release was built in. That history was not published, so they do not resolve here: they are recorded as provenance, not as current evidence, and `make check-citations` reports them as such.

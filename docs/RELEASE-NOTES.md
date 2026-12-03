@@ -198,3 +198,7 @@ remote DoS should not be opened as public issues (`SECURITY.md`). Quote the
 relevant limitation from the table above so the receiver knows what is
 expected behaviour, and include `uname -r`/`uname -v`, the kernel `/bsd`
 sha256 where recorded, and the command and console output of the failing run.
+
+---
+
+**Identifiers.** Commit identifiers in this document name commits in the private preparation repository the release was built in. That history was not published, so they do not resolve here: they are recorded as provenance, not as current evidence, and `make check-citations` reports them as such.

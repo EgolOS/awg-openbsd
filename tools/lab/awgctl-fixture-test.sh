@@ -797,14 +797,19 @@ echo "== F14. G7: an interface name longer than the ioctl field is refused"
 # must refuse with EX_USAGE (1) and mutate nothing. The config is supplied
 # via --config so the refusal comes from the name check, not from a missing
 # conf file.
+# The bound is now enforced twice: check_ifname() refuses the over-long name
+# at argument validation ("interface name is N characters, the maximum is 15")
+# before the first ioctl, ifconfig exec or config walk, and set_awgd_name()
+# keeps the copy-site guard for any caller that reaches the ioctl field. The
+# first responder is the CLI check, so that is the wording this case greps.
 reset_state
 write_conf '[Interface]\nPrivateKey = YHdnLWxhYi1rZXktMAAAAAAAAAAAAAAAAAAAAAAAAEA=\nAddress = 10.9.19.1/24\n[Peer]\nPublicKey = ZhAm+vU7+EXMNH+QNv+d1EPlsNVDwz/HTrdlLoU1eFA=\nEndpoint = 10.9.9.9:51820\nAllowedIPs = 0.0.0.0/0\n' # scan:allow-fixture[sha1:79ea366a4c32e5f1bdb33f7079ea4f76b624ca37,sha1:95479e6583c34c2854c971a69978d7fdd15f10f2,sha1:9c0214d26dcb5755b8a26890d52f74b389cca6ab,sha1:b1d09ad2a5eb5af0b174fe7aa55e7c284b92cda4,sha1:c037e4f7f64622ebbdf02fb2a9c9cdc5cb915c05] synthetic lab key
 "$BIN" up awginterfacewithaveryveryverylongname --config "$CONF/awg9.conf" >"$WORK/out" 2>&1
 rc=$?
 [ "$rc" = 1 ] && pass "F14: a long interface name exits EX_USAGE (rc $rc)" || \
 	fail "F14: a long interface name exited $rc, expected 1"
-grep -q 'interface name longer than' "$WORK/out" && \
-	pass "F14: the truncation is reported" || \
+grep -q 'the maximum is 15' "$WORK/out" && \
+	pass "F14: the over-long name is reported with its bound" || \
 	fail "F14: the long name is not reported ($(head -1 "$WORK/out"))"
 [ "$(set_count)" = 0 ] && [ ! -s "$IFCLOG" ] && \
 	pass "F14: a refused name mutates nothing" || \

@@ -1,4 +1,4 @@
-# Ship list — v0.2.1-rc1 (definitive)
+# Ship list — v0.3.0 (definitive)
 
 E2-HYGIENE: this file is the single authority for **which files ship, at which
 install path, with which owner/group and mode**. The release card must use
@@ -7,6 +7,15 @@ the `awgctl.8` man page, the `Makefile` build/install targets, the
 `install.sh` publish steps (the repo's packaging mechanism; there is no
 `pkg/` directory) and the release manifest `tools/release-manifest.py` —
 after the E2 consistency pass.
+
+The list was authored during the E2 hygiene pass for `v0.2.1-rc1` and last
+touched by the `v0.3.0` release commit. Its seven rows were re-checked against the
+installer at this pin — `install.sh` is byte-identical here and at the tag — and
+`install.sh` publishes the kernel (`install -F -m 700`), the patched `ifconfig`
+(`-c -s -o root -g bin -m 555`) and its man page, the staged header (`-m 444`),
+`awg-quick` (`-m 755 -o root -g wheel`), `awgctl`
+(`-c -s -o root -g wheel -m 555`) and `awgctl.8` (`-m 444`) — the same names,
+destinations, owners and modes as rows 1–7.
 
 ## Installed artefacts (`install.sh --all`, the release mode)
 
@@ -20,10 +29,10 @@ after the E2 consistency pass.
 | 6 | awgctl.8 (man) | `/usr/share/man/man8/awgctl.8` | root:bin | 444 | `sbin/awgctl/awgctl.8` |
 | 7 | awg-quick (script) | `/usr/local/sbin/awg-quick` | root:wheel | 755 | `sbin/awg-quick` |
 
-Mode sources in `install.sh`: kernel `install -F -m 700` (line 807),
-ifconfig/man `install -c -s … -m 555` / `-m 444` (572–575), header
-`install -c … -m 444` (586), awg-quick `install -m 755` (598), awgctl/man
-`install -c -s … -m 555` / `-m 444` (1112–1117). The root `Makefile` has an
+Mode sources in `install.sh`: kernel `install -F -m 700` (line 983),
+ifconfig/man `install -c -s … -m 555` / `-m 444` (719 and 722), header
+`install -c … -m 444` (733), awg-quick `install -m 755` (745), awgctl/man
+`install -c -s … -m 555` / `-m 444` (1679 and 1683). The root `Makefile` has an
 explicit `install` target (`make install` → `sh install.sh $(AWG_INSTALL_MODE)`,
 default `--all`; `--tools-only`/`--kernel-only` for the subsets) so it cannot
 fall back to the implicit `%.sh → %` rule that generated an untracked
@@ -78,3 +87,9 @@ shipped file.
    release publishes `/usr/local/sbin` with group `wheel` (row 5). `BINDIR`
    and `BINGRP` are now pinned to the release values; the staged install test
    proves name/path/owner:group/mode agreement for both install paths.
+8. **Fixed (public-surface pass, 2026-12-03)** — `.gitignore` ignored
+   `/sbin/awgctl/obj/` but not a repository-root `/obj/`, so a build run from the
+   checkout root left its outputs untracked and visible to the next `git add`,
+   which is how build output has been swept into a commit here before. The root
+   `/obj/` is now ignored, so `check-gitclean` holds for a root-level build the
+   same way it holds for `sbin/awgctl/`.

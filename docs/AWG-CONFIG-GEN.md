@@ -1,0 +1,225 @@
+# awg-config-gen — first-party config generator
+
+`tools/awg-config-gen` turns one set of parameters into a tunnel: a server
+config, an installer command list, a packet-filter snippet, one client file per
+peer, and a manifest that records what was generated without recording any
+secret. It emits every AmneziaWG 3.1 field the protocol defines, uses a
+preshared key by default in every profile, and never writes a `Version` key into
+a config file.
+
+The point is that a user should not have to hand-assemble a config from a wiki,
+and should not have to guess where a rejected file went wrong. Everything this
+tool writes is either accepted by an AmneziaWG client or rejected loudly here.
+
+## Quick start
+
+```sh
+# 1. one tunnel, one client
+tools/awg-config-gen new --profile 3.1-full \
+    --name awg0 --peer-name phone \
+    --subnet 10.231.79.0/24 \
+    --dns 10.231.76.1 \
+    --endpoint vpn.example.org --port 51820 \
+    --output /root/awg
+
+# 2. add a second client later
+tools/awg-config-gen peer --manifest /root/awg/awg0.manifest.json --peer-name laptop
+
+# 3. check a file you did not generate
+tools/awg-config-gen check /root/awg/awg0.phone.conf --manifest /root/awg/awg0.manifest.json
+```
+
+The three commands above run in order, verbatim. Two things the example is
+deliberately doing:
+
+- **A `/24`, not a `/30`.** A `/30` has exactly two usable hosts — the server and
+  one client — so step 2 would fail with `no free address left in the IPv4
+  tunnel subnet`. Size the subnet for the number of clients you intend to add:
+  a `/24` is 253 peers, a `/29` is five.
+- **The resolver address is not on the peer subnet.** `--dns 10.231.76.1` is a
+  separate address that happens to be reachable through the tunnel; it is never
+  derived from `--subnet`, and every client file carries that same address.
+
+`new` writes into `--output` (created `0700`, files `0600`). Nothing is written
+outside it, and no key is ever printed to stdout.
+
+## Profiles
+
+| profile | what it adds | typical use |
+|---|---|---|
+| `minimal` | `Jc Jmin Jmax S1 S2 H1–H4` | widest client compatibility, including pre-3.1 clients |
+| `legacy` | same field set, named for the pre-3.1 protocol | a real legacy tunnel; PSK is the point |
+| `3.1-core` | `S3 S4`, `H1–H4` as ranges, `HeaderProtectionKey` | 3.1 obfuscation with a conservative field count |
+| `3.1-full` | the whole 3.1 set: `I1`, content padding, rekey timers, random trailers | the default choice for a 3.1 tunnel |
+| `max` | every knob, `I1–I5`, `DisableCookies` | maximum shape; see the MTU cost below |
+
+Values follow the official Amnezia defaults so a third party gets the same
+shape the vendor's installer produces. `--add`/`--drop` change the field list,
+and every field has an explicit flag (`--S4`, `--ContentPaddingAddition`,
+`--RandomTrailers`, …) when you want a value of your own.
+
+`3.1-full` is the recommended default for a 3.1 tunnel. `max` is the honest
+extreme and it is slow by construction: `ContentPaddingAddition = 10-100` plus
+`RandomTrailers` costs 188 bytes of shape per packet against `3.1-full`'s 120,
+so on a 1280-byte underlay `max` derives MTU 1012 where `3.1-full` derives 1080
+(measured, not estimated). Pick it when the fingerprint is worth the throughput,
+not as a starting point.
+
+### Which knobs are load-bearing
+
+The 3.1 fields are not equally optional. They fall into three classes, and the
+class decides what breaks when the two ends disagree:
+
+| class | fields | what it changes |
+|---|---|---|
+| **header format** | `S1`–`S4`, `H1`–`H4`, `I1`–`I5`, `HeaderProtectionKey` | the bytes on the wire. Both ends must agree or nothing handshakes — a mismatch is a tunnel that never comes up. |
+| **traffic shape** | `Jc`, `Jmin`, `Jmax`, `ContentPaddingAddition`, `RandomTrailers` | what a passive observer sees: junk packets, padding, trailers. The tunnel keeps working when the two ends do not match exactly, but the fingerprint changes, so these belong to the profile. They are not cosmetics. |
+| **local timing / policy** | `RekeyAfterTime`, `RekeyTimeout`, `RejectAfterTime`, `KeepaliveTimeout`, `MaxHandshakeAttempts`, `DisableCookies` | only this endpoint's own behaviour. Safe to differ between peers. |
+
+Two consequences:
+
+- Never hand-edit a header-format field on one side only. Regenerate both halves
+  from one parameter set — that is what `peer` is for; it reuses the server
+  keypair and the field table already on disk so the two cannot drift.
+- Traffic-shape fields are exactly why `max` is slow and why `max` is
+  interesting. They are load-bearing against a DPI observer and irrelevant to
+  the handshake, so choosing a profile is choosing a fingerprint, not choosing a
+  bug. The MTU price is computed and printed either way (next section).
+
+`Jc`, `Jmin` and `Jmax` are shape, but they are also mandatory whenever AWG
+parameters are present: the official client refuses a config that carries AWG
+fields without them, which is why every profile emits them.
+
+### The MTU is derived, never copied
+
+```
+tunnel MTU = path MTU − 80 (wire framing) − S4 − max padding − trailer budget
+```
+
+A 3.1 tunnel with `S4 = 24`, `ContentPaddingAddition = 0-32` and random
+trailers carries up to `24 + 32 + 64 = 120` bytes of shape per packet, so the
+tunnel MTU must be roughly 120 bytes under the underlay. This is not cosmetic:
+in the 2026-12-03 live test a 3.1 tunnel handshook and answered ping at
+MTU 1280 while every page load stalled, because padding pushed the datagram
+past the tunnel MTU. Lowering it to 1200 fixed it.
+
+`--path-mtu` is the underlay (mobile default 1280), `--mtu` overrides the
+result, and the derivation is printed into both the client file and the
+manifest so the number is never a mystery. Any profile whose derived MTU lands
+under 1200 carries a warning — `3.1-full` as well as `max` — and it appears in
+two places: `mtu.warning` in the manifest and a `# WARNING:` comment at the top
+of the client file. A successful run writes nothing to stderr; stdout is the
+manifest JSON and the warning travels inside it. The wording is
+profile-neutral on purpose ("this padding set costs N bytes of MTU; a narrower
+`--ContentPaddingAddition` or a smaller `--trailer-budget` buys it back"),
+because the branch fires from the padding set, not from the profile name.
+
+### One resolver address, and the rule ordering that makes it work
+
+Every profile emits the same single resolver (`--dns`) in every client file,
+repeated on the `DNS` line because the importer's regex needs the second
+occurrence to keep even one. Peers never get their own DNS, so a resolver
+change is one value in one place.
+
+The PF snippet repeats the consequence: every `pass in quick … port 53` line
+must stay **above** every `block drop in quick on <iface>` line. `quick` ends
+the rule search at the first match; a block placed first wins, DNS dies, and
+the tunnel still looks healthy because handshakes and pings keep working. That
+is exactly the failure seen in the live test before the rules were reordered.
+
+The generator cannot prove the snippet itself — it has no pf on the host it
+runs on. Load it with `pfctl -nf` first, always.
+
+### Dual-stack is opt-in, and the default is IPv4-only
+
+By default a generated tunnel carries IPv4 only: the client file says
+`AllowedIPs = 0.0.0.0/0` and no interface gets an IPv6 address, so every v6
+request stays outside the tunnel. That is a leak path, and it is still the
+default because the alternative is worse — advertising `::/0` without a v6
+tunnel subnet and a v6 egress on the server blackholes every v6 request the
+tunnel takes on. Both halves have to be the operator's decision.
+
+`--dual-stack` makes that decision explicit. Each side then gets an IPv6 tunnel
+address (`Address = <v4>/<len>, <v6>::x/<len>`, e.g.
+`10.231.79.2/30, fd00:dead:beef:1::2/64`) and the client advertises
+`AllowedIPs = 0.0.0.0/0, ::/0`; the manifest records `dual_stack: true` and the
+server command list gains the matching `ifconfig <iface> inet6 …` line. The v6
+prefix is never invented: the flag refuses unless you pass a second
+`--subnet <v6-prefix>` (a ULA such as `fd00:dead:beef:1::/64` is the usual
+choice), because the prefix is a routing decision the operator has already made
+or has not. One gap, stated plainly: the manifest records the v6 subnet and the
+flag, but the per-peer v6 address lives only in that peer's client file — the
+manifest's peer entry still names just the IPv4 address.
+
+### No `Version` key in any config file
+
+On the server the key is a CLI keyword with two grammars and two answers.
+`awg-quick` treats it as optional and infers the protocol from the field set:
+no `Version` line plus any 3.1-only field means 3.1
+(`sbin/awg-quick:317-325`, "default: 3.1 if any 3.1-only field is set").
+`awgctl` is the opposite: with no `Version` it assumes `legacy` and then refuses
+every 3.1 field it is given (`sbin/awgctl/awgctl.c:1101-1114`,
+"Version = legacy, but AmneziaWG 3.1 parameters are set"), so the generated
+command list has to name the version explicitly:
+
+```sh
+printf '%s\n' "$AWG_PRIVATE_KEY" "$AWG_HPK" \
+    | awgctl set awg0 Version 3.1 PrivateKey - ListenPort 51823 …
+```
+
+That is server-side CLI state and nothing to do with the client import path. On
+the client the key is worse than useless: in a controlled A/B on 2026-12-03, two
+files differing only in that one line — same peer, same keys, same MTU, same
+DNS — the file carrying `Version = 3.1` could not even be added as a tunnel in
+the official app, while the other connected immediately. The generator therefore
+emits no `Version` key in any config file, either side: the client would refuse
+it, and the server's `awg-quick` path does not need it.
+
+The three import-bisect variant files asked for on 2026-12-03 were deliberately
+not built: the A/B above isolated `Version` as the rejected key, so bisecting
+the remaining fields would only answer a question that was already settled.
+
+## Outputs
+
+| file | contents |
+|---|---|
+| `<name>.server.conf` | server `[Interface]` + one `[Peer]` per client |
+| `<name>.server-commands.sh` | `awgctl`/`ifconfig`/`pf` command list for that config |
+| `<name>.pf.conf` | packet-filter snippet, dependency-ordered, with the reasons in comments |
+| `<name>.<peer>.conf` | one client file per peer |
+| `<name>.manifest.json` | what was generated: addresses, fields, derivation, digests — public halves only |
+
+`peer` re-reads the manifest and the server config, checks that they still
+agree, reuses the existing server keypair, claims addresses already in use, and
+only then appends the new peer. It refuses a manifest whose server public key
+does not match the `PrivateKey` on disk, and it never overwrites a client file
+whose private key it does not hold.
+
+`check` validates a file on its own (`--manifest` cross-checks the key pair,
+`--json` for machines) and reports the reasons in the same words the generator
+would use to refuse it.
+
+## Tests
+
+```sh
+python3 tools/tests/test_awg_config_gen.py
+```
+
+77 tests: golden bytes per profile, RFC 7748 vectors, allocator and exclusion
+behaviour, and negative cases (inverted `H` ranges, 3.1 fields in a legacy
+profile, duplicate addresses, tampered keys, `--dual-stack` without a v6
+subnet, endpoint with no port). The MTU cases pin both halves of the rule above:
+the warning is present in the manifest and the client file, it is absent from
+stderr, and a `3.1-full` run under 1200 is never told it is running `max`.
+Re-record goldens only with `AWG_UPDATE_GOLDEN=1` after an intended output
+change; the golden file masks key material and keeps everything else
+byte-exact.
+
+## Not covered
+
+- No throughput or soak measurement: this tool generates configurations, it
+  does not benchmark them.
+- No per-client matrix. One official mobile client has been exercised with a
+  3.1 profile; other clients are untested by this project.
+- The PF snippet is generated, not applied, and is only as good as the
+  `pfctl -nf` run on the target host.

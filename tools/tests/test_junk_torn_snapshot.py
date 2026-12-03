@@ -31,7 +31,10 @@ issues exactly three loads, so every threshold yields a coherent snapshot
 
 The RED control compiles the pre-patch function text from the cycle base
 (ec16a75) in the same harness; its torn run reproduces the recorded probe
-(span -771 -> uint32_t wrap -> pktlen up to 65535 > 1500). The patched
+(span -771 -> uint32_t wrap -> pktlen up to 65535 > 1500). The published
+repository does not carry that commit, so the base text is vendored at
+tools/tests/fixtures/awg_send_junk_prepatch_ec16a75.c; when the object is
+reachable (a full cycle clone) the fixture is checked against it. The patched
 function reads one snapshot, so the guard and the loop agree and every length
 stays within the 1500-byte buffer.
 """
@@ -46,6 +49,33 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BASE = 'ec16a751ff5c69bbc8a4a731ffbee5ffb7f61801'
 FUNC_RE = re.compile(r'(?ms)^void\nawg_send_junk\(.*?^\}')
+# The pre-patch function text, vendored (see the fixture's header). The
+# published repository's history starts after the cycle base, so the base
+# blob is not reachable by `git show` in a public clone.
+PREPATCH_FIXTURE = ROOT / 'tools/tests/fixtures/awg_send_junk_prepatch_ec16a75.c'
+
+
+def prepatch_function():
+    """The awg_send_junk body as it stood at the cycle base (BASE).
+
+    Read from the vendored fixture. If the base object is reachable (a full
+    cycle clone rather than the published surface), the fixture is compared
+    against `git show BASE:src/if_awg.c`, so it cannot silently drift from
+    the commit it claims to carry.
+    """
+    vendored = PREPATCH_FIXTURE.read_text()
+    m = FUNC_RE.search(vendored)
+    assert m is not None, \
+        'awg_send_junk not found in the vendored pre-patch fixture'
+    if shutil.which('git'):
+        r = subprocess.run(['git', '-C', str(ROOT), 'show', f'{BASE}:src/if_awg.c'],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            mb = FUNC_RE.search(r.stdout)
+            assert mb is not None and mb.group() == m.group(), \
+                'the vendored pre-patch function no longer matches the cycle base'
+    return m.group()
+
 
 PREPATCH_NA = 5   # guard loads jc, jmin, jmax, jmin, jmax
 # Sweep the writer-landing threshold across the whole pre-patch read group
@@ -235,19 +265,14 @@ class JunkTornSnapshot(unittest.TestCase):
     def setUpClass(cls):
         if not shutil.which('cc'):
             raise unittest.SkipTest('requires a userspace C compiler')
-        if not shutil.which('git'):
-            raise unittest.SkipTest('requires git for the pre-patch control')
         cls.tmp = tempfile.TemporaryDirectory()
         current = (ROOT / 'src/if_awg.c').read_text()
         m_cur = FUNC_RE.search(current)
         assert m_cur is not None, 'awg_send_junk not found in src/if_awg.c'
-        base = subprocess.check_output(
-            ['git', '-C', str(ROOT), 'show', f'{BASE}:src/if_awg.c']).decode()
-        m_base = FUNC_RE.search(base)
-        assert m_base is not None, 'awg_send_junk not found at the cycle base'
+        base = prepatch_function()
         cls.patched = build(harness_source(m_cur.group()), cls.tmp.name,
                             'junk_patched')
-        cls.prepatch = build(harness_source(m_base.group()), cls.tmp.name,
+        cls.prepatch = build(harness_source(base), cls.tmp.name,
                              'junk_prepatch')
 
     @classmethod
@@ -277,10 +302,7 @@ class JunkTornSnapshot(unittest.TestCase):
             harness_source(FUNC_RE.search(
                 (ROOT / 'src/if_awg.c').read_text()).group()))
         (evidence_dir / 'harness_prepatch.c').write_text(
-            harness_source(FUNC_RE.search(
-                subprocess.check_output(
-                    ['git', '-C', str(ROOT), 'show',
-                     f'{BASE}:src/if_awg.c']).decode()).group()))
+            harness_source(prepatch_function()))
 
     def test_prepatch_torn_overflows(self):
         """RED control: the pre-patch arithmetic overruns the 1500 buffer.

@@ -6,30 +6,42 @@
 # the installer passes, so the test sees which header the compiler resolved
 # (R6-N5). AWG_XSTR bakes the header's AWG_KEY_LEN into the object, so the
 # artifact also names *which* header it read (32 = staged, 16 = legacy).
+#
+# R1 (harness isolation): bsd.prog.mk honours OBJDIR=..., and install.sh
+# builds awgctl with OBJDIR=<per-run mktemp dir> so two workers sharing one
+# repo layout never share one object directory. The shim has to put its
+# artifacts where the caller said they would land: with OBJDIR given, every
+# object *and* the program go into that directory; without it the
+# bsd.prog.mk default applies (objects in $PWD/obj, program in $PWD).
+# `-V .OBJDIR` answers the directory the artifacts actually went to, which is
+# exactly what install.sh resolves before it publishes a binary.
 printf 'make %s\n' "$*" >> "$CMDFILE"
-case "$*" in
-  *-V*.OBJDIR*) echo "$PWD/obj"; exit 0 ;;
-esac
-mkdir -p obj
+obj="$PWD/obj"
+progdir="$PWD"
 inc=""
 for a in "$@"; do
     case "$a" in
+        OBJDIR=*)     obj="${a#OBJDIR=}"; progdir="$obj" ;;
         CPPFLAGS=-I*) inc="${a#CPPFLAGS=-I}" ;;
         CPPFLAGS=*)   inc="${a#CPPFLAGS=}" ;;
     esac
 done
+case "$*" in
+  *-V*.OBJDIR*) echo "$obj"; exit 0 ;;
+esac
+mkdir -p "$obj"
 if [ -n "$inc" ]; then
-    printf '#define AWG_STR(x) #x\n#define AWG_XSTR(x) AWG_STR(x)\n#include <net/if_awg.h>\nconst char *awg_marker = AWG_XSTR(AWG_KEY_LEN);\nint main(void) { return 0; }\n' > obj/probe.c
+    printf '#define AWG_STR(x) #x\n#define AWG_XSTR(x) AWG_STR(x)\n#include <net/if_awg.h>\nconst char *awg_marker = AWG_XSTR(AWG_KEY_LEN);\nint main(void) { return 0; }\n' > "$obj/probe.c"
     printf 'cc -DIFDESCRSIZE=256 -I%s -S obj/probe.c -o obj/probe.s\n' "$inc" >> "$CMDFILE"
-    cc -DIFDESCRSIZE=256 -I"$inc" -S obj/probe.c -o obj/probe.s 2>> "$CMDFILE" \
+    cc -DIFDESCRSIZE=256 -I"$inc" -S "$obj/probe.c" -o "$obj/probe.s" 2>> "$CMDFILE" \
         || { printf 'make: compiler failed for -I%s\n' "$inc" >> "$CMDFILE"; exit 1; }
 fi
-printf '#!/bin/sh\n' > obj/ifconfig
-/bin/chmod 755 obj/ifconfig
-printf 'kernel\n' > obj/bsd
+printf '#!/bin/sh\n' > "$obj/ifconfig"
+/bin/chmod 755 "$obj/ifconfig"
+printf 'kernel\n' > "$obj/bsd"
 # A real kernel build also leaves the compile Makefile and the relink inputs
 # next to the objects; the installer publishes them for KARL (F9).
-cat > obj/Makefile <<'MK'
+cat > "$obj/Makefile" <<'MK'
 newbsd:
 	@echo newbsd
 reconfig:
@@ -37,12 +49,13 @@ reconfig:
 newinstall:
 	@echo newinstall
 MK
-printf '#!/bin/sh\n' > obj/makegap.sh
-printf 'SECTIONS { }\n' > obj/ld.script
-printf 'obj\n' > obj/if_awg.o
-printf 'obj\n' > obj/vers.o
-# The awgctl build (make -C sbin/awgctl) leaves its binary in the source
-# directory, so produce that too.
-printf '#!/bin/sh\n' > awgctl
-chmod 755 awgctl
+printf '#!/bin/sh\n' > "$obj/makegap.sh"
+printf 'SECTIONS { }\n' > "$obj/ld.script"
+printf 'obj\n' > "$obj/if_awg.o"
+printf 'obj\n' > "$obj/vers.o"
+# The awgctl build (make -C sbin/awgctl) leaves its binary in the object
+# directory make resolved: OBJDIR when one was requested, the source
+# directory otherwise.
+printf '#!/bin/sh\n' > "$progdir/awgctl"
+chmod 755 "$progdir/awgctl"
 exit 0

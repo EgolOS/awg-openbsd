@@ -229,8 +229,16 @@ class HttpPortAllocation(unittest.TestCase):
             finally:
                 self.mod.stop_http_server(proc)
             self.assertIsNotNone(proc.poll(), "server not reaped")
-            # After the stop the port is free again.
+            # After the stop the port is free again. The served HTTP/1.0
+            # exchange leaves the server side in TIME_WAIT (the server closes
+            # first), and Linux refuses a plain bind onto a port with a
+            # TIME_WAIT socket — so probe the way the next consumer binds:
+            # http.server runs with allow_reuse_address (http/server.py:143),
+            # which sets SO_REUSEADDR. A live listener still blocks this bind
+            # (SO_REUSEADDR does not share a LISTEN socket), so the assertion
+            # still proves the server released the port.
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("0.0.0.0", port))
             s.close()
 

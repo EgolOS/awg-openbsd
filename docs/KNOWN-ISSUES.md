@@ -48,7 +48,7 @@ systems or from one test VPS.
 | [KI-09](#ki-09) | low | open (docs) | The v0.3.0 release notes understate what ships |
 | [KI-10](#ki-10) | low | open (docs) | The v0.3.0 release notes overstate the scope of the green `make check` run |
 | [KI-11](#ki-11) | low | fixed (#7) | 11 traceability-matrix anchors pointed at release-note lines they no longer described |
-| [KI-12](#ki-12) | medium | open (docs) | `make check` fails the citation gate: 188 citations to commits and reports the published history does not contain |
+| [KI-12](#ki-12) | medium | fixed (#10) | The citation gate failed on identifiers from the preparation repository |
 | — | — | not run | Everything under [Not run](#not-run) below |
 
 ## Open defects
@@ -258,7 +258,7 @@ at root cause (installer sandbox roots, the `make` shim's `OBJDIR`, the port
 probe, the name-bound wording, the stale matrix anchors, and a real double free
 in `awgctl show`): the suite is **488 tests, 0 failures, 0 errors, 2 skipped**.
 **The suite has still never been executed on OpenBSD**, the OS it targets, and
-`make check` still fails on the citation gate, which is KI-12.
+`make check` is green as of v0.4.0, including the citation gate (KI-12).
 
 *Workaround:* treat the host gate as a repo-consistency gate, not as target-OS
 validation.
@@ -288,25 +288,27 @@ they name.
 ### KI-12
 
 **`make check` fails its citation gate against the published history.**
-**Severity:** medium · **Status:** open (documentation)
+**Severity:** medium · **Status:** fixed (#10)
 
-`tools/check-citations.py` reports 188 problems, byte-identical at the tag and at
-`main` before this work: 178 citations to commits that exist only in the private
-cycle repository the release was prepared in, 8 citations to `reports/t_*.md`
-that exist neither in this tree nor in that repository, and one
-`EXTERNAL-REFS.md` registry inconsistency. The checker is right: a reader
-of this repository cannot resolve those anchors, and `docs/` is not allowed to
-cite an out-of-tree workspace at all, so the public release notes point at
-evidence no reader can open. The CI `Checks` job runs `make check` and is red for
-this reason; the secret-scan job is separate and clean.
+`tools/check-citations.py` reported 188 problems at the tag, then 83 once it was
+measured on a complete clone: citations to commits that exist only in the private
+preparation repository the release was made in, 8 citations to `reports/t_*.md`
+that exist nowhere, and one `EXTERNAL-REFS.md` registry inconsistency. The
+checker was right — a reader here cannot resolve those anchors — but two of the
+three counts were measurement artifacts: a working copy with a broken object and
+a CI checkout at depth 1, both of which make `git rev-parse` fail for commits
+that do exist.
 
-*Workaround:* read the claims as claims, not as verified citations; the
-in-tree evidence that does exist is under `docs/evidence/`.
-*What would close it:* a release-owner decision per citation — declare the
-dropped commits as external with provenance and a token on the citing line,
-re-cite them to commits that exist here, or drop the anchors and say plainly
-that the history was not published. The 8 report citations need editing either
-way, because those reports do not exist anywhere.
+*Closed by:* four documents written in the preparation repository
+(`RELEASE-NOTES.md`, `SECURITY-AUDIT.md`, `ENGINEERING-REPORT.md`,
+`TRACEABILITY.md`) are declared in `docs/EXTERNAL-REFS.md` under
+**Historical-provenance documents**. Their unresolvable citations are reported by
+name as `h` and are never counted as current evidence; the declaration is
+rejected unless the document itself says its identifiers come from the
+preparation repository. Deleting the identifiers was tried and rejected: 92 of
+those mentions name commits that *do* resolve here, so a mechanical pass would
+have deleted the audit trail it was supposed to protect. CI now checks out full
+history for this gate, and refuses to run it in a shallow clone.
 
 ## Standing limitations
 

@@ -17,8 +17,8 @@ tool writes is either accepted by an AmneziaWG client or rejected loudly here.
 # 1. one tunnel, one client
 tools/awg-config-gen new --profile 3.1-full \
     --name awg0 --peer-name phone \
-    --subnet 10.231.79.0/24 \
-    --dns 10.231.76.1 \
+    --subnet 10.8.0.0/24 \
+    --dns 10.8.0.1 \
     --endpoint vpn.example.org --port 51820 \
     --output /root/awg
 
@@ -36,7 +36,7 @@ deliberately doing:
   one client — so step 2 would fail with `no free address left in the IPv4
   tunnel subnet`. Size the subnet for the number of clients you intend to add:
   a `/24` is 253 peers, a `/29` is five.
-- **The resolver address is not on the peer subnet.** `--dns 10.231.76.1` is a
+- **The resolver address is not on the peer subnet.** `--dns 10.8.0.1` is a
   separate address that happens to be reachable through the tunnel; it is never
   derived from `--subnet`, and every client file carries that same address.
 
@@ -141,7 +141,7 @@ tunnel takes on. Both halves have to be the operator's decision.
 
 `--dual-stack` makes that decision explicit. Each side then gets an IPv6 tunnel
 address (`Address = <v4>/<len>, <v6>::x/<len>`, e.g.
-`10.231.79.2/30, fd00:dead:beef:1::2/64`) and the client advertises
+`10.8.0.2/30, fd00:dead:beef:1::2/64`) and the client advertises
 `AllowedIPs = 0.0.0.0/0, ::/0`; the manifest records `dual_stack: true` and the
 server command list gains the matching `ifconfig <iface> inet6 …` line. The v6
 prefix is never invented: the flag refuses unless you pass a second

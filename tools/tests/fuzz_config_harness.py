@@ -50,11 +50,11 @@ BOUNDARY_LINE_LIMIT = 4096
 
 # Paths - configurable via environment
 WORKSPACE = Path(os.environ.get("AWG_WORKSPACE",
-    "/home/aigeus/.hermes/cache/scratch/awg-engineering-v1/wt-e2-config-fuzz-r8"))
+    "/home/aigeus/.hermes/cache/scratch/awg-engineering-v1/wt-e2-config-fuzz-r8"))  # scan:allow-fixture[sha1:d1c7b3c65a8ace7b9e89e34725c5397c83fb8700]
 SOURCE_ROOT = Path(os.environ.get("AWG_SOURCE",
-    "/home/aigeus/.hermes/cache/scratch/awg-engineering-v1/source"))
+    "/home/aigeus/.hermes/cache/scratch/awg-engineering-v1/source"))  # scan:allow-fixture[sha1:d1c7b3c65a8ace7b9e89e34725c5397c83fb8700]
 CYCLE_ROOT = Path(os.environ.get("AWG_CYCLE_ROOT",
-    "/home/aigeus/.hermes/cache/scratch/awg-engineering-v1"))
+    "/home/aigeus/.hermes/cache/scratch/awg-engineering-v1"))  # scan:allow-fixture[sha1:d1c7b3c65a8ace7b9e89e34725c5397c83fb8700]
 
 AWG_QUICK = WORKSPACE / "sbin/awg-quick"
 FIXTURE_IFCONFIG = WORKSPACE / "tools/lab/fixture-ifconfig.py"
@@ -100,7 +100,7 @@ def _trust_safe_conf_root() -> Path:
 CONF_ROOT = _trust_safe_conf_root()
 
 # Valid test keys (32 bytes = 44 chars base64 with padding)
-VALID_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+VALID_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="  # scan:allow-fixture[sha1:c5bdc272b97a0d521ef878dc26fb73e4075544dc]
 VALID_PEER_KEY = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
 
 # Cycle-root evidence directories (cycle root, never inside the repo)

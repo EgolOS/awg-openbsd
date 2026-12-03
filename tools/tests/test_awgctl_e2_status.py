@@ -177,8 +177,8 @@ aip2=fd00::2/128
 
 # The fixture's public key for peer 0 is 32 zero bytes; peer 1 differs in the
 # first byte.
-PEER0_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
-PEER1_KEY = 'AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+PEER0_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='  # scan:allow-fixture[sha1:c5bdc272b97a0d521ef878dc26fb73e4075544dc]
+PEER1_KEY = 'AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='  # scan:allow-fixture[sha1:3f356b005716b4eb3ab99b1894cf7d8ea64d169b]
 
 # The exact bytes `show -j` must print for STATE_PIN. Pinned so a key rename,
 # a reordering, extra whitespace or a clock-derived value fails here.

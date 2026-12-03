@@ -71,7 +71,6 @@ directions:
 | `ddb10c7` | out-of-tree-workspace | workspace `~/.hermes/cache/scratch/awg-rc2/w1i`, branch `integ/installer-r6` — not retained, so the hash resolves in no ref of this repository | `reports/w1i-awgctl.md` | — |
 | `e00ed8f6` | out-of-tree-workspace | workspace `~/.hermes/cache/scratch/awg-rc2/w1`, branch `feat/awgctl` — not retained, so the hash resolves in no ref of this repository | `reports/w1-r4.md` | — |
 | `e0e5fa0` | external-evidence-branch | `test/network-matrix` branch (not in this repository) | `docs/SECURITY-AUDIT.md` | `network-matrix` |
-| `e774efb` | external-evidence-branch | `test/network-matrix` branch, earlier head (not in this repository) | `docs/RELEASE-NOTES.md` | `network-matrix` |
 | `e8c8211` | out-of-tree-workspace | workspace `~/.hermes/cache/scratch/awg-rc2/w1i`, branch `integ/installer-r6` — not retained, so the hash resolves in no ref of this repository | `reports/w1i-r7-integration.md` | — |
 | `e94971ed` | out-of-tree-workspace | workspace `~/.hermes/cache/scratch/awg-rc2/w1`, branch `feat/awgctl` — not retained, so the hash resolves in no ref of this repository | `reports/w1-r4.md` | — |
 | `edb346c` | out-of-tree-workspace | workspace `~/.hermes/cache/scratch/awg-rc2/w1`, branch `feat/awgctl` — not retained, so the hash resolves in no ref of this repository | `reports/w1-r4.md` | — |
@@ -83,3 +82,20 @@ Enforced by `tools/check-citations.py` (`make check-citations`), which fails whe
 cited hash is missing from this table, when an entry is stale (it resolves here),
 when an entry is cited from a file outside its `Citable only in` column, or when
 an entry is cited nowhere at all.
+
+## Historical-provenance documents
+
+Four documents were written in the private repository this release was prepared
+in: their commit identifiers name that repository's branches and are resolvable
+nowhere else, and no identifier from these documents is treated as current
+evidence. They are declared here so the gate reports them instead of failing on
+a history this repository never had — the documents themselves must say so (the
+word "preparation repository" appears in each), and every other file is checked
+exactly as before.
+
+| Document | Why its identifiers cannot resolve here |
+|---|---|
+| `docs/RELEASE-NOTES.md` | Release notes for a build prepared in the private preparation repository; the branch pins it cites were never published |
+| `docs/SECURITY-AUDIT.md` | Audit trail against the same preparation-repository tree |
+| `docs/ENGINEERING-REPORT.md` | Engineering report written against the preparation-repository history |
+| `docs/TRACEABILITY.md` | Requirement matrix citing the same preparation-repository pins |

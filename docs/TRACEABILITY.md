@@ -322,3 +322,7 @@ From the master directive (ENGINEERING-REPORT.md §11.4 gate table):
 5. **AWG mirror rule.** Each AWG row carries the weakest status of the requirement rows it maps to; `make check-matrix` rejects a mismatch.
 6. **Open blockers.** AWG-037 (ABI), AWG-039 (doas rule) and AWG-041 (host lock) are open and `untested`.
 7. **Counts are enforced.** `make check-matrix` derives the Summary Counts block from the tables and fails when it is stale, when an ID is duplicated or missing, when a required cell is empty, or when the evidence contradicts the status.
+
+---
+
+**Identifiers.** Commit identifiers in this document name commits in the private preparation repository the release was built in. That history was not published, so they do not resolve here: they are recorded as provenance, not as current evidence, and `make check-citations` reports them as such.

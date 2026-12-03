@@ -150,7 +150,9 @@ class ShipListStagedInstall(unittest.TestCase):
         (w / 'ifcfg' / 'ifconfig.8').write_text('.Dd awg\n')
         # Mirror the canonical /sbin/ifconfig layout under the staging prefix
         # (the R6 default is a flat w/ifconfig) so recorded destinations match
-        # the ship list paths verbatim.
+        # the ship list paths verbatim. This is the staged *destination*; the
+        # installer's repo mirror (sources + ifconfig_awg.patch) lives under
+        # w/repo, so the two roots no longer collide here.
         (w / 'sbin').mkdir(exist_ok=True)
         (w / 'sbin' / 'ifconfig').write_bytes(b'ifconfig-bytes\n')
         shim = w / 'rec-shim'

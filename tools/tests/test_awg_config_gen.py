@@ -30,8 +30,8 @@ SEED = "awg-config-gen-test-seed"
 # Shared parameters for every golden: the same shape the operator runs on a
 # real host, with a documentation-only endpoint.
 BASE = [
-    "--subnet", "10.231.79.0/30",
-    "--dns", "10.231.76.1",
+    "--subnet", "192.0.2.0/30",
+    "--dns", "198.51.100.1",
     "--endpoint", "vpn.example.org",
     "--port", "51823",
     "--path-mtu", "1280",
@@ -43,11 +43,11 @@ PROFILES = ["minimal", "legacy", "3.1-core", "3.1-full", "max"]
 # sha256 of awg.client.conf per profile. Filled from real runs; see the module
 # docstring for how to re-record.
 GOLDEN_SHA256 = {
-    "minimal": "c92eededd1fc04d275bfe53c51b9b0f952fba334fc6bd1a13d609bb1ee93f36f",
-    "legacy": "8cce21851438220508a4c839db301854ee07f8cda1062e5499449a8ed6a7f49f",
-    "3.1-core": "a943b218f1f548bdce9d1970a179a57005a467ffb665eb5e38a9aff7d59b1c5d",
-    "3.1-full": "d7ef898f4feb8d5c4330f4201caf8361e29dbf612289c14c4d9c2e087fc8588b",
-    "max": "77c3bf41acd4fbd3aa6c1d11a6136e4973e4ce193756caa927de209a26a2a051",
+    "minimal": "b14c5c574851c4e34790a3f9cd1b851d70ced78d826de253fc862254a50349b2",
+    "legacy": "26bb3bd35657d5894b68c37d37b0f1af0e88a078efb34c4a6d3a27b1a411ba4a",
+    "3.1-core": "23608b9fd973ee9a5173ee3f29fe903f28efdba7f4ad183c6d2eda059d827a96",
+    "3.1-full": "e821402d6343c188aafb50cd3d75e72575cb2cc91f1981db1c4825957ca8c57e",
+    "max": "d608d1c770a17ccca46f299819a5da55915d498e50503be130185db9089cd6a7",
 }
 
 # The smallest profile kept as literal text: when a golden breaks, this is the
@@ -60,8 +60,8 @@ GOLDEN_MINIMAL = """\
 
 [Interface]
 PrivateKey = PLACEHOLDER
-Address = 10.231.79.2/30
-DNS = 10.231.76.1, 10.231.76.1
+Address = 192.0.2.2/30
+DNS = 198.51.100.1, 198.51.100.1
 MTU = 1200
 Jc = 4
 Jmin = 10
@@ -393,8 +393,8 @@ class Profiles(unittest.TestCase):
     def test_mtu_follows_path_mtu(self):
         # 3.1-core pads S4=24 and nothing else: 1500 - 80 - 24 = 1396.
         with tempfile.TemporaryDirectory() as tmp:
-            run("new", "--profile", "3.1-core", "--subnet", "10.231.79.0/30",
-                "--dns", "10.231.76.1", "--endpoint", "vpn.example.org",
+            run("new", "--profile", "3.1-core", "--subnet", "192.0.2.0/30",
+                "--dns", "198.51.100.1", "--endpoint", "vpn.example.org",
                 "--port", "51823", "--path-mtu", "1500", "--seed", SEED,
                 "--output", tmp)
             text = (Path(tmp) / "awg.client.conf").read_text()
@@ -412,18 +412,18 @@ class Dns(unittest.TestCase):
                 if line.startswith("DNS = "):
                     lines.add(line)
         self.assertEqual(len(lines), 1, "profiles disagree on DNS: %s" % lines)
-        self.assertEqual(lines.pop(), "DNS = 10.231.76.1, 10.231.76.1")
+        self.assertEqual(lines.pop(), "DNS = 198.51.100.1, 198.51.100.1")
 
     def test_dns_is_never_derived_from_the_subnet(self):
-        # The classic mistake: a /30 tunnel gives 10.231.79.1 and the tool
+        # The classic mistake: a /30 tunnel gives 192.0.2.1 and the tool
         # quietly uses it as the resolver, so every peer gets a different one.
         with tempfile.TemporaryDirectory() as tmp:
-            for subnet in ("10.231.79.0/30", "172.16.99.0/24"):
+            for subnet in ("192.0.2.0/30", "198.18.99.0/24"):
                 run("new", "--profile", "minimal", "--subnet", subnet,
-                    "--dns", "10.231.76.1", "--endpoint", "vpn.example.org",
+                    "--dns", "198.51.100.1", "--endpoint", "vpn.example.org",
                     "--port", "51823", "--seed", SEED, "--output", tmp + subnet)
                 text = (Path(tmp + subnet) / "awg.client.conf").read_text()
-                self.assertIn("DNS = 10.231.76.1, 10.231.76.1", text)
+                self.assertIn("DNS = 198.51.100.1, 198.51.100.1", text)
                 net = ipaddress.ip_network(subnet)
                 for host in net.hosts():
                     if len(list(net.hosts())) > 4:
@@ -441,21 +441,21 @@ class Endpoint(unittest.TestCase):
 
     def test_port_appended_when_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run("new", "--subnet", "10.231.79.0/30", "--endpoint", "10.0.0.1",
+            run("new", "--subnet", "192.0.2.0/30", "--endpoint", "10.0.0.1",
                 "--port", "51823", "--seed", SEED, "--output", tmp)
             self.assertIn("Endpoint = 10.0.0.1:51823",
                           (Path(tmp) / "awg.client.conf").read_text())
 
     def test_explicit_port_wins_over_listen_port(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run("new", "--subnet", "10.231.79.0/30", "--endpoint", "10.0.0.1:51999",
+            run("new", "--subnet", "192.0.2.0/30", "--endpoint", "10.0.0.1:51999",
                 "--port", "51823", "--seed", SEED, "--output", tmp)
             self.assertIn("Endpoint = 10.0.0.1:51999",
                           (Path(tmp) / "awg.client.conf").read_text())
 
     def test_hostname_gets_the_port(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run("new", "--subnet", "10.231.79.0/30", "--endpoint", "vpn.example.org",
+            run("new", "--subnet", "192.0.2.0/30", "--endpoint", "vpn.example.org",
                 "--port", "51823", "--seed", SEED, "--output", tmp)
             self.assertIn("Endpoint = vpn.example.org:51823",
                           (Path(tmp) / "awg.client.conf").read_text())
@@ -465,14 +465,14 @@ class Endpoint(unittest.TestCase):
                             ("[fd00::5]:1234", "[fd00::5]:1234"),
                             ("fd00::6", "[fd00::6]:51823")):
             with tempfile.TemporaryDirectory() as tmp:
-                run("new", "--subnet", "10.231.79.0/30", "--endpoint", value,
+                run("new", "--subnet", "192.0.2.0/30", "--endpoint", value,
                     "--port", "51823", "--seed", SEED, "--output", tmp)
                 self.assertIn("Endpoint = %s" % want,
                               (Path(tmp) / "awg.client.conf").read_text(), value)
 
     def test_unusable_endpoints_refused(self):
         for value in ("bad host!", "host::not::valid", ""):
-            proc = run("new", "--subnet", "10.231.79.0/30", "--endpoint", value,
+            proc = run("new", "--subnet", "192.0.2.0/30", "--endpoint", value,
                        "--seed", SEED, expect_rc=1, output=tempfile.mkdtemp())
             self.assertIn("endpoint", proc.stderr)
 
@@ -481,20 +481,20 @@ class DualStack(unittest.TestCase):
     """IPv6 is opt-in, and when asked for it is complete."""
 
     V6 = "--subnet"
-    DS = ["--dual-stack", "--subnet", "10.231.79.0/30", "--subnet", "fd62:31:79::/64"]
+    DS = ["--dual-stack", "--subnet", "192.0.2.0/30", "--subnet", "fd62:31:79::/64"]
 
     def test_off_by_default(self):
         text = client_text("minimal")
         self.assertNotIn("::/0", text)
-        self.assertNotIn("Address = 10.231.79.2/30,", text)
+        self.assertNotIn("Address = 192.0.2.2/30,", text)
 
     def test_flag_adds_v6_address_and_route(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run("new", "--profile", "3.1-core", *self.DS, "--dns", "10.231.76.1",
+            run("new", "--profile", "3.1-core", *self.DS, "--dns", "198.51.100.1",
                 "--endpoint", "vpn.example.org", "--port", "51823", "--seed", SEED,
                 "--output", tmp)
             text = (Path(tmp) / "awg.client.conf").read_text()
-            self.assertIn("Address = 10.231.79.2/30, fd62:31:79::2/64", text)
+            self.assertIn("Address = 192.0.2.2/30, fd62:31:79::2/64", text)
             self.assertIn("AllowedIPs = 0.0.0.0/0, ::/0", text)
             script = (Path(tmp) / "awg.server-commands.sh").read_text()
             self.assertIn("ifconfig awg0 inet6 fd62:31:79::1/64", script)
@@ -503,7 +503,7 @@ class DualStack(unittest.TestCase):
     def test_v6_pf_rules_use_the_v6_source(self):
         # pf accepts `inet6 from <v4>' silently and then never matches it.
         with tempfile.TemporaryDirectory() as tmp:
-            run("new", "--profile", "3.1-core", *self.DS, "--dns", "10.231.76.1",
+            run("new", "--profile", "3.1-core", *self.DS, "--dns", "198.51.100.1",
                 "--endpoint", "vpn.example.org", "--port", "51823", "--seed", SEED,
                 "--output", tmp)
             pf = (Path(tmp) / "awg.pf.conf").read_text()
@@ -518,7 +518,7 @@ class DualStack(unittest.TestCase):
             self.assertGreater(seen, 0, "no inet6 filter rules were emitted")
 
     def test_flag_without_a_v6_subnet_is_refused(self):
-        proc = run("new", "--dual-stack", "--subnet", "10.231.79.0/30",
+        proc = run("new", "--dual-stack", "--subnet", "192.0.2.0/30",
                    "--seed", SEED, expect_rc=1, output=tempfile.mkdtemp())
         self.assertIn("--dual-stack", proc.stderr)
 
@@ -557,8 +557,8 @@ class Firewall(unittest.TestCase):
     def test_endpoint_address_is_denied_to_the_peer(self):
         # A peer must not be able to route back into the host carrying it.
         with tempfile.TemporaryDirectory() as tmp:
-            run("new", "--profile", "3.1-core", "--subnet", "10.231.79.0/30",
-                "--dns", "10.231.76.1", "--endpoint", "203.0.113.9",
+            run("new", "--profile", "3.1-core", "--subnet", "192.0.2.0/30",
+                "--dns", "198.51.100.1", "--endpoint", "203.0.113.9",
                 "--port", "51823", "--seed", SEED, "--output", tmp)
             pf = (Path(tmp) / "awg.pf.conf").read_text()
             self.assertIn("203.0.113.9", pf)
@@ -567,8 +567,8 @@ class Firewall(unittest.TestCase):
 
     def test_named_endpoint_says_what_to_add(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run("new", "--profile", "3.1-core", "--subnet", "10.231.79.0/30",
-                "--dns", "10.231.76.1", "--endpoint", "vpn.example.org",
+            run("new", "--profile", "3.1-core", "--subnet", "192.0.2.0/30",
+                "--dns", "198.51.100.1", "--endpoint", "vpn.example.org",
                 "--port", "51823", "--seed", SEED, "--output", tmp)
             pf = (Path(tmp) / "awg.pf.conf").read_text()
             self.assertIn("vpn.example.org", pf)
@@ -600,26 +600,26 @@ class AddressAllocation(unittest.TestCase):
     """Overlaps, reserved hosts and duplicates are refusals, not warnings."""
 
     def base(self, *extra):
-        return ["new", "--subnet", "10.231.79.0/30", "--dns", "10.231.76.1",
+        return ["new", "--subnet", "192.0.2.0/30", "--dns", "198.51.100.1",
                 "--endpoint", "vpn.example.org", "--port", "51823", "--seed", SEED,
                 *extra]
 
     def test_overlapping_subnets_refused(self):
-        proc = run(*self.base("--subnet", "10.231.79.0/29"),
+        proc = run(*self.base("--subnet", "192.0.2.0/29"),
                    expect_rc=1, output=tempfile.mkdtemp())
         self.assertIn("overlap", proc.stderr)
 
     def test_excluded_overlap_refused(self):
-        proc = run(*self.base("--exclude", "10.231.79.2/32"),
+        proc = run(*self.base("--exclude", "192.0.2.2/32"),
                    expect_rc=1, output=tempfile.mkdtemp())
         self.assertIn("excluded", proc.stderr)
 
     def test_ipv4_broadcast_refused(self):
-        # 10.231.79.3 is the broadcast of the /30; .0 is the network address.
-        proc = run(*self.base("--peer-address", "10.231.79.3"),
+        # 192.0.2.3 is the broadcast of the /30; .0 is the network address.
+        proc = run(*self.base("--peer-address", "192.0.2.3"),
                    expect_rc=1, output=tempfile.mkdtemp())
         self.assertIn("broadcast", proc.stderr)
-        proc = run(*self.base("--peer-address", "10.231.79.0"),
+        proc = run(*self.base("--peer-address", "192.0.2.0"),
                    expect_rc=1, output=tempfile.mkdtemp())
         self.assertIn("network address", proc.stderr)
 
@@ -646,9 +646,9 @@ class AddressAllocation(unittest.TestCase):
 
     def test_duplicate_peer_address_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run(*self.base("--peer-address", "10.231.79.2", "--output", tmp))
+            run(*self.base("--peer-address", "192.0.2.2", "--output", tmp))
             proc = run("peer", "--manifest", str(Path(tmp) / "awg.manifest.json"),
-                       "--peer-name", "second", "--peer-address", "10.231.79.2",
+                       "--peer-name", "second", "--peer-address", "192.0.2.2",
                        "--seed", "other", expect_rc=1)
             self.assertIn("duplicate", proc.stderr.lower())
 
@@ -662,7 +662,7 @@ class Validation(unittest.TestCase):
     """One negative test per rejected input class."""
 
     def refused(self, *extra):
-        proc = run("new", "--subnet", "10.231.79.0/30", "--dns", "10.231.76.1",
+        proc = run("new", "--subnet", "192.0.2.0/30", "--dns", "198.51.100.1",
                    "--endpoint", "vpn.example.org", "--port", "51823",
                    "--seed", SEED, *extra, expect_rc=1, output=tempfile.mkdtemp())
         return proc.stderr
@@ -895,11 +895,11 @@ class Secrets(unittest.TestCase):
 
 class PeerSubcommand(unittest.TestCase):
     # A /30 only has one usable peer slot, so the multi-peer test needs room.
-    WIDE = ["--subnet", "10.231.60.0/24"]
+    WIDE = ["--subnet", "198.51.100.0/24"]
 
     def test_second_peer_gets_a_new_address(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run("new", "--profile", "minimal", "--dns", "10.231.76.1",
+            run("new", "--profile", "minimal", "--dns", "198.51.100.1",
                 "--endpoint", "vpn.example.org", "--port", "51823",
                 "--seed", SEED, *self.WIDE, "--output", tmp)
             proc = run("peer", "--manifest", str(Path(tmp) / "awg.manifest.json"),
@@ -918,7 +918,7 @@ class PeerSubcommand(unittest.TestCase):
         # `peer` must not overwrite an existing client file whose private key
         # it does not hold; that would destroy a working config.
         with tempfile.TemporaryDirectory() as tmp:
-            run("new", "--profile", "minimal", "--dns", "10.231.76.1",
+            run("new", "--profile", "minimal", "--dns", "198.51.100.1",
                 "--endpoint", "vpn.example.org", "--port", "51823",
                 "--seed", SEED, *self.WIDE, "--output", tmp)
             before = (Path(tmp) / "awg.client.conf").read_text()
@@ -935,9 +935,9 @@ class PeerRegressions(unittest.TestCase):
     """
 
     def _new(self, tmp, profile="3.1-full"):
-        run("new", "--profile", profile, "--dns", "10.231.76.1",
+        run("new", "--profile", profile, "--dns", "198.51.100.1",
             "--endpoint", "vpn.example.org", "--port", "51823",
-            "--subnet", "10.231.61.0/24", "--seed", SEED, output=tmp)
+            "--subnet", "203.0.113.0/24", "--seed", SEED, output=tmp)
         return Path(tmp) / "awg.manifest.json"
 
     def test_peer_reuses_the_server_keypair(self):

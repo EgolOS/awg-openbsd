@@ -31,10 +31,10 @@ CC = os.environ.get('CC', 'cc')
 
 # Synthetic lab keys (same as existing tests)
 LAB_KEY = ('YHdnLWxhYi1rZXktMAAAAA' 'AAAAAAAAAAAAAAAAAAAEA=')
-LAB_KEY_PUB = 'ZhAm+vU7+EXMNH+QNv+d1EPlsNVDwz/HTrdlLoU1eFA='
+LAB_KEY_PUB = 'ZhAm+vU7+EXMNH+QNv+d1EPlsNVDwz/HTrdlLoU1eFA='  # scan:allow-fixture[sha1:c037e4f7f64622ebbdf02fb2a9c9cdc5cb915c05]
 LAB_KEY2_PRIV = ('YHdnLWxhYi1rZXktMQAAAA' 'AAAAAAAAAAAAAAAAAAAEA=')
-LAB_KEY2_PUB = 'jClj1FiPuqBEcmhDqJSqB8favq6USkiwFzGt/uTOjTE='
-HPK = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc='
+LAB_KEY2_PUB = 'jClj1FiPuqBEcmhDqJSqB8favq6USkiwFzGt/uTOjTE='  # scan:allow-fixture[sha1:174cde8bbc97e52dd9c739f2e0e5a76f625795c3]
+HPK = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc='  # scan:allow-fixture[sha1:2c1babcb02ceb92a912b26204981ca3c9c66bea6]
 
 CONFIG_LEGACY = f"""[Interface]
 PrivateKey = {LAB_KEY}
@@ -322,7 +322,7 @@ class ContractBase(unittest.TestCase):
         self._run(['up', 'awg9', '--config', str(self.conf / 'awg9.conf')])
         return self._run(['add', 'awg9', 'peer', LAB_KEY2_PUB,
                           'endpoint', '127.0.0.1:51831',
-                          'allowed-ips', '10.9.31.2/32', 'keepalive', '10'])
+                          'allowed-ips', '10.9.31.2/32', 'keepalive', '10'])  # scan:allow-fixture[sha1:4219b000d0b510eb4a5b80931a50d82d69c7ca3d]
 
     def _run_del_peer(self):
         self._write_valid_conf(self.conf / 'awg9.conf')
@@ -522,7 +522,7 @@ class CLIContractTests(ContractBase):
         self._run(['up', 'awg9', '--config', str(self.conf / 'awg9.conf')])
         rc, out, err = self._run(['add', 'awg9', 'peer', LAB_KEY2_PUB,
                                    'endpoint', '127.0.0.1:51831',
-                                   'allowed-ips', '10.9.31.2/32', 'keepalive', '10'])
+                                   'allowed-ips', '10.9.31.2/32', 'keepalive', '10'])  # scan:allow-fixture[sha1:4219b000d0b510eb4a5b80931a50d82d69c7ca3d]
         self.assertEqual(rc, 0, f'add peer should exit 0, got {rc}: stderr={err}')
         self.assertEqual(out, '')
         self.assertEqual(err, '')
@@ -939,7 +939,7 @@ class CLIContractTests(ContractBase):
         self._run(['up', 'awg9', '--config', str(self.conf / 'awg9.conf')])
         rc, out, err = self._run(['add', 'awg9', 'peer', LAB_KEY2_PUB,
                                    'endpoint', '127.0.0.1:51831',
-                                   'allowed-ips', '10.9.31.2/32',
+                                   'allowed-ips', '10.9.31.2/32',  # scan:allow-fixture[sha1:4219b000d0b510eb4a5b80931a50d82d69c7ca3d]
                                    'psk', '-', 'keepalive', '10'],
                                   input_data=HPK + '\n')
         self.assertEqual(rc, 0, f'valid add failed: {err}')
@@ -963,7 +963,7 @@ class CLIContractTests(ContractBase):
         self._run(['up', 'awg9', '--config', str(self.conf / 'awg9.conf')])
         rc, out, err = self._run(['add', 'awg9', 'peer', LAB_KEY2_PUB,
                                    'allowed-ips', '10.0.0.0/8',
-                                   'allowed-ips', '10.1.0.0/16'])
+                                   'allowed-ips', '10.1.0.0/16'])  # scan:allow-fixture[sha1:6547e68f844084747913ad34ba01b881f80859b7]
         self.assertEqual(rc, 0, f'duplicate allowed-ips add failed: {err}')
 
     def test_del_exact_arity(self):

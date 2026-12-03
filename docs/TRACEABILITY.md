@@ -87,16 +87,16 @@ From the master directive (ENGINEERING-REPORT.md §11.4 gate table):
 ### RELEASE-NOTES.md Limitations (L-1..L-10)
 | # | Requirement | What Proves It | Concrete Evidence | Gate Status |
 |---|-------------|----------------|-------------------|-------------|
-| L-1 | Not production approval; evaluate only on disposable systems | Documented limitation | RELEASE-NOTES.md:58 — limitation, no capability claim | not applicable |
-| L-2 | Linux-host checks do not certify OpenBSD ioctl/pledge/unveil, final-pin native build/install/boot, completed native suite | Documented limitation | RELEASE-NOTES.md:59 — limitation, no capability claim | not applicable |
-| L-3 | Recovery is bounded snapshot; does not cover peer list, routes, IPv6 flags | Documented limitation | RELEASE-NOTES.md:60 — limitation, no capability claim | not applicable |
-| L-4 | Peer-list replacement is non-atomic | Documented limitation | RELEASE-NOTES.md:61 — limitation, no capability claim | not applicable |
-| L-5 | Client interoperability (amneziawg-go, Android, Windows, Linux) NOT RUN; Go attempt did not establish handshake | Documented limitation | RELEASE-NOTES.md:62 — limitation, no capability claim | not applicable |
-| L-6 | No soak, leak-freedom, long-run stability; I1–I5, padding, rekey, roaming, NAT not established | Documented limitation | RELEASE-NOTES.md:63 — limitation, no capability claim | not applicable |
-| L-7 | Hostname endpoint lookup follows first tunnel Address family | Documented limitation | RELEASE-NOTES.md:64 — limitation, no capability claim | not applicable |
-| L-8 | Kernel and patched ifconfig must be restored as matched pair | Documented limitation | RELEASE-NOTES.md:65 — limitation, no capability claim | not applicable |
-| L-9 | Conformance ledger is separate evidence set at test/network-matrix@25dc854 | Documented limitation | RELEASE-NOTES.md:66 — limitation, separate evidence set | not applicable |
-| L-10 | Fixture comparisons are bounded host-model checks, not authentication of arbitrary output | Documented limitation | RELEASE-NOTES.md:67 — limitation, no capability claim | not applicable |
+| L-1 | Not production approval; evaluate only on disposable systems | Documented limitation | RELEASE-NOTES.md:172 — limitation, no capability claim | not applicable |
+| L-2 | Linux-host checks do not certify OpenBSD ioctl/pledge/unveil, final-pin native build/install/boot, completed native suite | Documented limitation | RELEASE-NOTES.md:173 — limitation, no capability claim | not applicable |
+| L-3 | Recovery is bounded snapshot; does not cover peer list, routes, IPv6 flags | Documented limitation | RELEASE-NOTES.md:174 — limitation, no capability claim | not applicable |
+| L-4 | Peer-list replacement is non-atomic | Documented limitation | RELEASE-NOTES.md:175 — limitation, no capability claim | not applicable |
+| L-5 | Client interoperability (amneziawg-go, Android, Windows, Linux) NOT RUN; Go attempt did not establish handshake | Documented limitation | RELEASE-NOTES.md:176 — limitation, no capability claim | not applicable |
+| L-6 | No soak, leak-freedom, long-run stability; I1–I5, padding, rekey, roaming, NAT not established | Documented limitation | RELEASE-NOTES.md:177 — limitation, no capability claim | not applicable |
+| L-7 | Hostname endpoint lookup follows first tunnel Address family | Documented limitation | RELEASE-NOTES.md:178 — limitation, no capability claim | not applicable |
+| L-8 | Kernel and patched ifconfig must be restored as matched pair | Documented limitation | RELEASE-NOTES.md:179 — limitation, no capability claim | not applicable |
+| L-9 | Conformance ledger is separate evidence set at test/network-matrix@25dc854 | Documented limitation | RELEASE-NOTES.md:180 — limitation, separate evidence set | not applicable |
+| L-10 | Fixture comparisons are bounded host-model checks, not authentication of arbitrary output | Documented limitation | RELEASE-NOTES.md:181 — limitation, no capability claim | not applicable |
 
 ---
 
@@ -166,7 +166,7 @@ From the master directive (ENGINEERING-REPORT.md §11.4 gate table):
 | N-5 | Kernel/ioctl ABI mismatch matrix beyond size probe | `tools/lab/abi-probe.sh` (size probe to 1 byte, zeroed struct, SIZE_MAX) | none — `abi-probe.sh` is an outline that echoes labels and performs no ioctl | untested |
 | N-6 | `kern_pledge.c` hunk applied: `SIOCSAWG`/`SIOCGAWG` in `PLEDGE_INET` group | `generate-patch.sh` generates the hunk; `install.sh:install_pledge_hunk` applies it | historical `docs/evidence/2026-11-08/w1-pledge-hunk.log` (added at `ec16a75`; AWG.MP#2, not final pin) — historical native run, not this candidate | untested |
 
-> **Note:** N-1 through N-6 have no execution evidence for this candidate. RELEASE-NOTES.md:13 and the limitation bullets at 59, 62, 63, 66 disclaim final-pin native build/install/boot, the completed native suite and candidate Go interoperability. The retained historical runs are recorded above as `untested` with their provenance.
+> **Note:** N-1 through N-6 have no execution evidence for this candidate. RELEASE-NOTES.md:173 and the limitation bullets at 176, 177, 180 disclaim final-pin native build/install/boot, the completed native suite and candidate Go interoperability. The retained historical runs are recorded above as `untested` with their provenance.
 
 ---
 
@@ -177,7 +177,7 @@ From the master directive (ENGINEERING-REPORT.md §11.4 gate table):
 | X-1 | OpenBSD↔OpenBSD legacy handshake, dual-stack ICMP, 4 MiB bulk transfer (hash-verified) | `test/network-matrix` @ `25dc854` ledger cells E1/E3 | historical `reports/w3-dual-v2.md` and `reports/evidence/control-v3b.log` on the separate `test/network-matrix` branch — historical, not this candidate | untested |
 | X-2 | OpenBSD↔OpenBSD 3.1 with S3/S4 + HPK, dual-stack, 4 MiB each direction, 15/15 checks | `test/network-matrix` @ `25dc854` ledger cell E4 | historical `reports/evidence/awg-dual-v5-31.log` and `tools/lab/awg-dual-v5-31.sh` on `test/network-matrix` — historical, not this candidate | untested |
 | X-3 | OpenBSD↔OpenBSD two VMs: legacy + 3.1 (S3/S4+HPK), handshake, ICMP, 8 MiB, sha256 | `make check-interop` on two VMs (A↔B) | historical `docs/evidence/2026-11-07/check-interop-final.log` (added at `7afa788`) records a 3.1 setup and one bulk transfer only — historical, not this candidate | untested |
-| X-4 | OpenBSD↔official `amneziawg-go` @ `b5928ef`: legacy + 3.1 (S3/S4+HPK), both initiators, 8 MiB each way | Maintainer-run interop; keepalive placement exercises both directions | none — RELEASE-NOTES.md:62 states the Go attempt did not establish a handshake in either profile | untested |
+| X-4 | OpenBSD↔official `amneziawg-go` @ `b5928ef`: legacy + 3.1 (S3/S4+HPK), both initiators, 8 MiB each way | Maintainer-run interop; keepalive placement exercises both directions | none — RELEASE-NOTES.md:176 states the Go attempt did not establish a handshake in either profile | untested |
 | X-5 | OpenBSD↔Linux kernel module / Android / Windows | Not run in this pass | not run — explicitly NOT RUN in RELEASE-NOTES.md and TESTING.md | untested |
 | X-6 | IPv6 tunnel traffic, roaming, rekey, NAT, loss/reordering, MTU matrices | Not run | not run — explicitly NOT RUN in ENGINEERING-REPORT.md §5, §11.4 | untested |
 

@@ -92,7 +92,15 @@ class NameBound(unittest.TestCase):
                          f'{args[0]} {len(args[1])} chars: rc '
                          f'{proc.returncode}, want EX_USAGE (1) — '
                          f'{proc.stderr.strip()}')
-        self.assertIn('interface name longer than 15 bytes', proc.stderr)
+        # The bound is enforced at two levels. check_ifname() refuses an
+        # over-long name before the first ioctl, ifconfig exec or config-path
+        # walk (test_awgctl_cli_contract.py pins that wording), so
+        # set_awgd_name()'s copy-site guard ("interface name longer than N
+        # bytes") is defence in depth and never the first responder. The
+        # property under test is unchanged: the refusal happens, and its
+        # message names the IFNAMSIZ-1 bound.
+        self.assertIn('interface name is 16 characters, the maximum is 15',
+                      proc.stderr)
         self.assertEqual(calls, '',
                          f'{args[0]} ran ifconfig for a refused name')
         self.assertEqual(ioctls, '',
@@ -105,7 +113,7 @@ class NameBound(unittest.TestCase):
         # state snapshot GET instead of being refused at the name check.
         proc, _calls, ioctls = self.run_awgctl('up', SHORT, '--config',
                                                str(self.conf))
-        self.assertNotIn('interface name longer than', proc.stderr)
+        self.assertNotIn('interface name', proc.stderr)
         self.assertIn('GET', ioctls)
 
     def test_up_refuses_16(self):

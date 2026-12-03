@@ -46,30 +46,39 @@ class InstallerR6Staging(unittest.TestCase):
         (w / 'usr' / 'local' / 'sbin').mkdir(parents=True)
         (w / 'usr' / 'share' / 'man' / 'man8').mkdir(parents=True)
         (w / 'etc').mkdir()
-        # Repo source tree for isolated builds (REPODIR override)
-        (w / 'src').mkdir(exist_ok=True)
-        (w / 'sbin' / 'awgctl').mkdir(parents=True, exist_ok=True)
-        (w / 'sbin' / 'ifconfig').mkdir(parents=True, exist_ok=True)
-        (w / 'tools' / 'upstream').mkdir(parents=True, exist_ok=True)
+        # Repo mirror for isolated builds (REPODIR override). It lives under
+        # w/repo, NOT at the install root: install.sh reads its sources, the
+        # ifconfig patch and the upstream digest from $REPODIR, while every
+        # destination (BSD_FILE, IFCFG_FILE, IFAWG_HEADER, ...) is rooted at
+        # w. Conflating the two made w/sbin/ifconfig both a directory (the
+        # patch mirror the installer applies) and the staged binary the
+        # ship-list suite must write there — IsADirectoryError one way,
+        # "Patch not found" the other. Separate roots fix both without an
+        # rmtree and without a second copy of the patch in the repo.
+        repo = w / 'repo'
+        (repo / 'src').mkdir(parents=True, exist_ok=True)
+        (repo / 'sbin' / 'awgctl').mkdir(parents=True, exist_ok=True)
+        (repo / 'sbin' / 'ifconfig').mkdir(parents=True, exist_ok=True)
+        (repo / 'tools' / 'upstream').mkdir(parents=True, exist_ok=True)
         # Copy real repo sources needed by install.sh
         import shutil
-        shutil.copy2(ROOT / 'src' / 'if_awg.h', w / 'src' / 'if_awg.h')
-        shutil.copy2(ROOT / 'src' / 'if_awg.c', w / 'src' / 'if_awg.c')
-        shutil.copy2(ROOT / 'src' / 'awg_noise.h', w / 'src' / 'awg_noise.h')
-        shutil.copy2(ROOT / 'src' / 'awg_noise.c', w / 'src' / 'awg_noise.c')
-        shutil.copy2(ROOT / 'src' / 'AWG.MP', w / 'src' / 'AWG.MP')
-        shutil.copy2(ROOT / 'src' / 'kern_pledge.c.orig', w / 'src' / 'kern_pledge.c.orig')
-        shutil.copy2(ROOT / 'sbin' / 'awgctl' / 'Makefile', w / 'sbin' / 'awgctl' / 'Makefile')
-        shutil.copy2(ROOT / 'sbin' / 'awgctl' / 'awgctl.c', w / 'sbin' / 'awgctl' / 'awgctl.c')
-        shutil.copy2(ROOT / 'sbin' / 'awgctl' / 'awgctl.8', w / 'sbin' / 'awgctl' / 'awgctl.8')
-        shutil.copy2(ROOT / 'sbin' / 'ifconfig' / 'ifconfig_awg.patch', w / 'sbin' / 'ifconfig' / 'ifconfig_awg.patch')
-        shutil.copy2(ROOT / 'sbin' / 'awg-quick', w / 'sbin' / 'awg-quick')
-        shutil.copy2(ROOT / 'tools' / 'verify-release.sh', w / 'tools' / 'verify-release.sh')
-        shutil.copy2(ROOT / 'awg-openbsd.patch', w / 'awg-openbsd.patch')
+        shutil.copy2(ROOT / 'src' / 'if_awg.h', repo / 'src' / 'if_awg.h')
+        shutil.copy2(ROOT / 'src' / 'if_awg.c', repo / 'src' / 'if_awg.c')
+        shutil.copy2(ROOT / 'src' / 'awg_noise.h', repo / 'src' / 'awg_noise.h')
+        shutil.copy2(ROOT / 'src' / 'awg_noise.c', repo / 'src' / 'awg_noise.c')
+        shutil.copy2(ROOT / 'src' / 'AWG.MP', repo / 'src' / 'AWG.MP')
+        shutil.copy2(ROOT / 'src' / 'kern_pledge.c.orig', repo / 'src' / 'kern_pledge.c.orig')
+        shutil.copy2(ROOT / 'sbin' / 'awgctl' / 'Makefile', repo / 'sbin' / 'awgctl' / 'Makefile')
+        shutil.copy2(ROOT / 'sbin' / 'awgctl' / 'awgctl.c', repo / 'sbin' / 'awgctl' / 'awgctl.c')
+        shutil.copy2(ROOT / 'sbin' / 'awgctl' / 'awgctl.8', repo / 'sbin' / 'awgctl' / 'awgctl.8')
+        shutil.copy2(ROOT / 'sbin' / 'ifconfig' / 'ifconfig_awg.patch', repo / 'sbin' / 'ifconfig' / 'ifconfig_awg.patch')
+        shutil.copy2(ROOT / 'sbin' / 'awg-quick', repo / 'sbin' / 'awg-quick')
+        shutil.copy2(ROOT / 'tools' / 'verify-release.sh', repo / 'tools' / 'verify-release.sh')
+        shutil.copy2(ROOT / 'awg-openbsd.patch', repo / 'awg-openbsd.patch')
         # Copy upstream digest file
         upstream_file = ROOT / 'tools' / 'upstream' / '8.0.sha256'
         if upstream_file.exists():
-            shutil.copy2(upstream_file, w / 'tools' / 'upstream' / '8.0.sha256')
+            shutil.copy2(upstream_file, repo / 'tools' / 'upstream' / '8.0.sha256')
         if with_sys_header:
             # A deliberately incompatible *old* header: AWG_KEY_LEN 16 where
             # the shipped header has 32, so the compiled marker names it.
@@ -125,7 +134,7 @@ class InstallerR6Staging(unittest.TestCase):
              'SRC_TARBALL': str(w / 'src.tar'),
              'SRC_SIG': str(w / 'SHA256.sig'),
              'SIGNIFY_KEY': str(w / 'etc' / 'signify' / 'openbsd-80-base.pub'),
-             'REPODIR': str(w),
+             'REPODIR': str(w / 'repo'),
              'PATH': str(SHIMS) + ':' + os.environ['PATH'],
              'TMPDIR': str(w)}
         if mode_env:

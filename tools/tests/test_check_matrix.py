@@ -152,22 +152,25 @@ class MatrixValidationTests(unittest.TestCase):
                               capture_output=True, text=True).stdout.strip()
 
     def test_anchor_off_topic_fails(self):
-        # R9-3: L-3 once pointed at the Linux-host bullet (59) instead of recovery (60).
+        # R9-3: L-3 once pointed at the Linux-host bullet instead of recovery.
+        # The limitation list moved to RELEASE-NOTES.md:172-181 in the v0.3.0
+        # rewrite, so the off-topic neighbour is now 173 (Linux-host checks)
+        # and the correct line is 174 (recovery snapshot).
         self.edit(
             "| L-3 | Recovery is bounded snapshot; does not cover peer list, routes, "
-            "IPv6 flags | Documented limitation | RELEASE-NOTES.md:60 — limitation, "
+            "IPv6 flags | Documented limitation | RELEASE-NOTES.md:174 — limitation, "
             "no capability claim | not applicable |",
             "| L-3 | Recovery is bounded snapshot; does not cover peer list, routes, "
-            "IPv6 flags | Documented limitation | RELEASE-NOTES.md:59 — limitation, "
+            "IPv6 flags | Documented limitation | RELEASE-NOTES.md:173 — limitation, "
             "no capability claim | not applicable |",
         )
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
         self.assertIn("the anchor cites the wrong text", out)
-        self.assertIn("L-3 anchors RELEASE-NOTES.md:59", out)
+        self.assertIn("L-3 anchors RELEASE-NOTES.md:173", out)
 
     def test_anchor_out_of_range_fails(self):
-        self.edit("RELEASE-NOTES.md:62 — limitation", "RELEASE-NOTES.md:999 — limitation")
+        self.edit("RELEASE-NOTES.md:176 — limitation", "RELEASE-NOTES.md:999 — limitation")
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
         self.assertIn("out of range", out)

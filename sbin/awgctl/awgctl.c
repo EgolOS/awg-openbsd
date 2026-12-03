@@ -1603,9 +1603,16 @@ show_interface(int s, const char *name)
 	} else
 		show_text(ip, name, ispec, have_link, link_up, have_mtu,
 		    link_mtu);
-	/* R4-10: the get buffer holds the private key and peer PSKs. */
-	explicit_bzero(d.awgd_interface, d.awgd_size);
-	free(d.awgd_interface);
+	/* R4-10: the get buffer holds the private key and peer PSKs.
+	 * O1: release it through secret_free(), like every other exit path
+	 * in this file (the ENOTTY return above, read_current(),
+	 * apply_config(), cmd_up()).  A plain explicit_bzero()+free() left
+	 * the slot registered by secret_register() above pointing at
+	 * released memory, so cleanup_active_cfg() — which runs on every
+	 * exit, including this one — wiped and released the same block a
+	 * second time.  The wipe length is `alloc`, the live capacity, not
+	 * the size the kernel last reported. */
+	secret_free(d.awgd_interface, alloc);
 	return (0);
 }
 

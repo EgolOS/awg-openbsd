@@ -597,6 +597,17 @@ def validate_registry(referenced: Dict[str, List[str]]) -> List[str]:
 
 
 def main() -> int:
+    # A depth-1 clone can resolve only HEAD, so every historical citation would
+    # be reported as missing. That is a property of the checkout, not of the
+    # documents, and reporting it as 180-odd broken citations hides the cause.
+    code, shallow, _ = run_git("rev-parse", "--is-shallow-repository")
+    if code == 0 and shallow == "true":
+        print("FAILED: this is a shallow clone; commit citations cannot be resolved.",
+              file=sys.stderr)
+        print("  Fetch full history first: git fetch --unshallow "
+              "(or use `fetch-depth: 0` in CI).", file=sys.stderr)
+        return 1
+
     all_citations = []
     scanned = 0
     for f in SCAN_FILES:

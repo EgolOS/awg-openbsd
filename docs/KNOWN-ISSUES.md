@@ -47,7 +47,8 @@ systems or from one test VPS.
 | [KI-08](#ki-08) | low | documented | A client file carrying `Version` is refused by the client |
 | [KI-09](#ki-09) | low | open (docs) | The v0.3.0 release notes understate what ships |
 | [KI-10](#ki-10) | low | open (docs) | The v0.3.0 release notes overstate the scope of the green `make check` run |
-| [KI-11](#ki-11) | low | open (docs) | 11 traceability-matrix anchors point at release-note lines they no longer describe |
+| [KI-11](#ki-11) | low | fixed (#7) | 11 traceability-matrix anchors pointed at release-note lines they no longer described |
+| [KI-12](#ki-12) | medium | open (docs) | `make check` fails the citation gate: 188 citations to commits and reports the published history does not contain |
 | — | — | not run | Everything under [Not run](#not-run) below |
 
 ## Open defects
@@ -248,17 +249,16 @@ rather than those two rows.
 
 `docs/RELEASE-NOTES.md` states that `make check` passes on the Linux host the
 candidate was prepared on. The green run (138 tests, 1 skipped) is recorded at
-the earlier integration pin in its original environment. At the release tag the
-same suite is red on a Linux host — 405 tests, 15 failures, 7 errors, 1 skipped
-(observed 2026-12-03) — and the identical set fails at the locally prepared
-revision. With the configuration generator's 77 tests added the suite is 482
-tests, 15 failures, 6 errors, 2 skipped: the failing groups are the same ones,
-so none of this is new. The failures are four unrelated groups: 11 stale line
-anchors into the release notes (KI-11), the `awgctl`/`ifconfig` build-fixture
-tests, four `awgctl` name-bound tests expecting wording the binary no longer
-prints, and one allocation-trace expectation. **The suite has never been executed
-on OpenBSD**, the OS it targets. The CI `Checks` job runs this same target and is
-red for these reasons; its secret-scan gate is a separate job and is clean.
+the earlier integration pin in its original environment, so the claim is scoped
+to a different pin and a different environment than the one a reader reproduces.
+At this tag the suite was red on a Linux host — 405 tests, 15 failures, 7 errors,
+1 skipped — and the failing set was identical at the locally prepared revision,
+so it was never a regression from the release work. Those failures are now fixed
+at root cause (installer sandbox roots, the `make` shim's `OBJDIR`, the port
+probe, the name-bound wording, the stale matrix anchors, and a real double free
+in `awgctl show`): the suite is **488 tests, 0 failures, 0 errors, 2 skipped**.
+**The suite has still never been executed on OpenBSD**, the OS it targets, and
+`make check` still fails on the citation gate, which is KI-12.
 
 *Workaround:* treat the host gate as a repo-consistency gate, not as target-OS
 validation.
@@ -268,7 +268,7 @@ staged offline, and add the scope qualifier to the release notes.
 ### KI-11
 
 **The traceability matrix's line anchors into the release notes are stale.**
-**Severity:** low · **Status:** open (documentation)
+**Severity:** low · **Status:** fixed (#7)
 
 `make check-matrix` reports 11 problems at the published tag. Rows L-1 to L-10
 and X-4 anchor individual lines of `docs/RELEASE-NOTES.md` (lines 58-67) and not
@@ -281,6 +281,32 @@ whenever the cited file is re-flowed, which is what a release-notes rewrite does
 line numbers they cite.
 *What would close it:* re-point the 11 anchors at the current lines, or stop
 anchoring by line number so they cannot drift again.
+*Closed:* all 11 anchors re-pointed at the lines they mean, and the three
+negative controls in `tools/tests/test_check_matrix.py` now fail for the reason
+they name.
+
+### KI-12
+
+**`make check` fails its citation gate against the published history.**
+**Severity:** medium · **Status:** open (documentation)
+
+`tools/check-citations.py` reports 188 problems, byte-identical at the tag and at
+`main` before this work: 178 citations to commits that exist only in the private
+cycle repository the release was prepared in, 8 citations to `reports/t_*.md`
+that exist neither in this tree nor in that repository, and one
+`EXTERNAL-REFS.md` registry inconsistency. The checker is right: a reader
+of this repository cannot resolve those anchors, and `docs/` is not allowed to
+cite an out-of-tree workspace at all, so the public release notes point at
+evidence no reader can open. The CI `Checks` job runs `make check` and is red for
+this reason; the secret-scan job is separate and clean.
+
+*Workaround:* read the claims as claims, not as verified citations; the
+in-tree evidence that does exist is under `docs/evidence/`.
+*What would close it:* a release-owner decision per citation — declare the
+dropped commits as external with provenance and a token on the citing line,
+re-cite them to commits that exist here, or drop the anchors and say plainly
+that the history was not published. The 8 report citations need editing either
+way, because those reports do not exist anywhere.
 
 ## Standing limitations
 

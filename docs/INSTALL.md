@@ -49,7 +49,10 @@ Consequences you must carry with you:
 3. That subset is **documented, not measured, at this tag.** No installer mode
    has completed end to end from `v0.4.0` on OpenBSD, so treat your first install
    as a lab step, keep the console (§1.1) and the backup (§1.3), and do not read
-   this page as a validation report.
+   this page as a validation report. A later, unpublished candidate did pass a
+   clean-install acceptance on disposable guests
+   ([record](evidence/2026-12-04-native-acceptance/README.md)); that result
+   belongs to that revision and says nothing about this tag.
 4. Nothing here claims throughput, soak behaviour, a second concurrent client,
    or a native test-suite run. Those are listed as not run in
    [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md).
@@ -105,6 +108,25 @@ bash is present. Check it yourself with `pkg_info -e bash` (or
 `ifconfig` sources are downloaded from the OpenBSD CDN and verified against the
 release's signed `SHA256` list with `signify(1)` — no manual source setup.
 
+### 1.2.1 Source directory trust (read before the first build)
+
+The installer verifies that the source parent and the build tree are not
+group- or other-writable: that check is what stops a local user from editing
+`ifconfig.c` between the signature check and the build, so do not disable it.
+Stock OpenBSD 8.0 ships `/usr/src` as `drwxrwxr-x root:wsrc`, which the check
+rejects, and the installer's own fetch path only creates `/usr/src` when it is
+absent — a host that already has the stock directory therefore needs one
+deliberate mode change before any source is staged there:
+
+```sh
+doas chmod 755 /usr/src          # restore the trust check's own precondition
+```
+
+This applies to the installer's own source fetch and to a host where sources
+were staged by hand. On the 2026-12-04 candidate acceptance both guests hit it
+as `untrusted source tree: untrusted: /usr/src owner root mode drwxrwxr-x
+(group/other writable)`, and `chmod 755` was the whole fix.
+
 ### 1.3 Back up the boot pair before anything is replaced
 
 The installer stages and verifies its artifacts, and keeps its own
@@ -159,30 +181,35 @@ tag or the default branch points at now, and no command below has been checked
 against that tree. (`--detach` pins you to the commit instead of a branch that
 can move under you.) Stay in this directory for §2–§9.
 
-## 2. Preflight: a read-only check
+## 2. Preflight: what `--check` does and does not change
 
 The preflight changes nothing on the kernel, `/sbin/ifconfig` or the firewall.
-It does create `/var/db/awg-install/` (the lock lives there) and it needs root.
-Run it from the checkout made in §1.4:
+It does create `/var/db/awg-install/` (the lock lives there), it takes the
+install lock while it runs, and it records/allocates the next generation number
+there — on the 2026-12-04 acceptance the counter advanced on every `--check`
+(1 → 9 across the run). Read-only in the sense of "nothing installed", not in
+the sense of "no writes". It needs root. Run it from the checkout made in §1.4:
 
 ```sh
 doas sh install.sh --check
 ```
 
-There are three first-install outcomes; only the last prints `ready`:
+There are four first-install outcomes; only the last prints `ready`:
 
 | Situation | What it prints | Exit |
 |---|---|---|
 | `_awgbuild` does not exist | the header lines, then `ERROR: build user _awgbuild does not exist — create it first: useradd -s /sbin/nologin _awgbuild`; no plan | 1 |
 | account exists, `/usr/src/sys` absent (a stock host) | the header, `build user : _awgbuild`, then `readlink: /usr/src/sys: No such file or directory`; no `src trust` line and no plan | 1 |
-| `/usr/src/sys` present and verified | `build user`, `src trust`, `ifconfig trust`, `disk free`, the plan, then `result: ready` | 0 |
+| sources present, `/usr/src` group- or other-writable | `src trust: untrusted: /usr/src owner root mode drwxrwxr-x (group/other writable)`; no plan | 1 |
+| `/usr/src/sys` present and trusted | `build user`, `src trust`, `ifconfig trust`, `disk free`, the plan, then `result: ready` | 0 |
 
 The middle row is the normal fresh-host result: `--check` cannot evaluate tree
 trust before the tree exists, so it exits 1 instead of printing a plan. That is
 not a blocker for the install — `--tools-only` fetches its own `ifconfig`
 sources and `--kernel-only` fetches and verifies the kernel sources itself.
 Act on the first row only if the cause is real (create the account); a
-`MISSING` signify key or a non-amd64 machine is a genuine stop.
+`MISSING` signify key or a non-amd64 machine is a genuine stop. The third row
+is the stock directory mode described in §1.2.1 — fix the mode, not the check.
 
 A completed run ends like this (the disk figure is from a small guest):
 
@@ -276,6 +303,20 @@ revision proved. At the published tag the `awgctl` step is still a known dead
 end ([KI-01, KI-02](KNOWN-ISSUES.md)), so on `v0.4.0` do not run it and do not
 build instructions on top of it. Use §3.1 + §3.2.
 
+If you are running a tree where that step is repaired (the local candidate, not
+this tag), two setup conditions decide whether `--all` can finish. Both are
+about the unprivileged build user `_awgbuild`, which is handed the checkout:
+
+1. **The checkout must be traversable by that user.** A tree under `/root`
+   (mode `0700` on stock OpenBSD) fails inside the `awgctl` build with
+   `make: getcwd: Permission denied`, before anything is published. Keep the
+   checkout in a directory the build user can read and traverse (for example
+   under `/usr/local`), or give it that access deliberately.
+2. **`/usr/src` must pass the trust check** (§1.2.1): `chmod 755 /usr/src` if
+   the stock group-writable mode is present.
+
+Neither condition weakens a check; both make the documented path satisfy it.
+
 `awgctl` is not required for any tunnel in this guide: `awg-quick` configures
 the interface entirely through `ifconfig(8)`.
 
@@ -294,7 +335,7 @@ After the machine comes back, as your normal account:
 ```sh
 uname -v                                        # must name AWG.MP, not GENERIC.MP
 doas sh -c 'ifconfig awg0 create && ifconfig awg0 destroy'
-strings /sbin/ifconfig | grep -c awgkey         # 3
+strings /sbin/ifconfig | grep -c awgkey         # 4 on a build from this tree
 ls -l /usr/local/sbin/awg-quick
 doas sh install.sh --check                      # result: ready, sha lines match
 ```
@@ -310,7 +351,7 @@ What each result means:
 |---|---|---|
 | `uname -v` | `OpenBSD 8.0 ... AWG.MP#<n>` | the kernel was not published or the bootloader loaded another kernel — §9 |
 | `ifconfig awg0 create` | succeeds; `destroy` succeeds | the kernel has no `awg(4)` pseudo-device, or the old kernel is still running |
-| `grep -c awgkey` | `3` | the patched `ifconfig` did not land; without it, no AWG parameter can be set |
+| `grep -c awgkey` | non-zero — `4` on the 2026-12-04 candidate build, earlier text said `3`, so do not treat the exact number as a contract | the patched `ifconfig` did not land; without it, no AWG parameter can be set |
 | `awg-quick` | present and executable in `/usr/local/sbin` | the tools mode did not complete |
 | `install.sh --check` | `kernel sha256` and `ifconfig sha` match, `rollback: pair present` | the live pair and the manifest disagree — do not start a tunnel; §9 |
 
@@ -658,6 +699,12 @@ What you get depends on what you are undoing:
   but the tunnel does not: the running kernel has no `awg(4)` device. That is a
   return to the previous generation, not to stock — for stock, use §9.3.
 
+`--rollback` restores the generation set; it does not sweep files the generation
+never contained. `/usr/local/sbin/awg-quick` (and any config you left in
+`/etc/amnezia/amneziawg/`) stays where it is after a rollback, even though the
+running kernel can no longer create `awg(0)`. That is expected, not a failed
+restore: remove the script and configs yourself, or use `--uninstall` (§9.3).
+
 > KI-05: the rollback path prints an empty value in its relink warning and a
 > final `REBOOT REQUIRED to load the AWG kernel` banner that belongs to an
 > install. The action itself is correct; judge it by `uname -v`, `sha256 -C` and
@@ -739,5 +786,7 @@ machine turns into a console-only one.
   derived MTU; requires `python3`): [`AWG-CONFIG-GEN.md`](AWG-CONFIG-GEN.md).
 - Field evidence and its exact bounds:
   [`evidence/2026-12-03-netcup/README.md`](evidence/2026-12-03-netcup/README.md).
+- The unpublished candidate's clean-install acceptance, which is **not** a
+  `v0.4.0` result: [`evidence/2026-12-04-native-acceptance/README.md`](evidence/2026-12-04-native-acceptance/README.md).
 - What was run and what was not: [`TESTING.md`](TESTING.md) and
   [`RELEASE-NOTES-v0.4.0.md`](RELEASE-NOTES-v0.4.0.md).

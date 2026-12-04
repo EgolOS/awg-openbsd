@@ -2777,12 +2777,12 @@ cmd_up(int s, const struct request *r)
 	/* R7/R4-08: the single mutation.  On an operational failure the
 		 * state captured above is restored — a fresh interface is destroyed,
 		 * a pre-existing one gets its MTU and addresses back. */
-		if (ioctl(s, SIOCSAWG, &d) == -1) {
-			restore_state(s, &prev);
-			secret_free(d.awgd_interface, d.awgd_size);
-			state_free(&prev);
-			err(EX_IOCTL, "%s: SIOCSAWG", d.awgd_name);
-		}
+	if (ioctl(s, SIOCSAWG, &d) == -1) {
+		restore_state(s, &prev);
+		secret_free(d.awgd_interface, d.awgd_size);
+		state_free(&prev);
+		err(EX_IOCTL, "%s: SIOCSAWG", d.awgd_name);
+	}
 	/* R4-10: the serialised buffer carries the private key and PSKs. */
 	secret_free(d.awgd_interface, d.awgd_size);
 

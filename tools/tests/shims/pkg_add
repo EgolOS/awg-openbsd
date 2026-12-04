@@ -1,0 +1,14 @@
+#!/bin/sh
+# pkg_add shim: record and succeed. PKG_ADD_RC forces the exit status (an
+# unreachable mirror), and PKG_ADD_MKBASH models a package that actually
+# delivered the interpreter: the test names the file to create and REAL_BASH
+# the interpreter it must run, so the suite can tell "pkg_add said OK" apart
+# from "bash is usable", which is exactly the pair install.sh must verify.
+[ -n "$CMDFILE" ] && printf 'pkg_add %s\n' "$*" >> "$CMDFILE"
+[ "${PKG_ADD_RC:-0}" = 0 ] || exit 1
+if [ -n "${PKG_ADD_MKBASH:-}" ]; then
+    mkdir -p "$(dirname "$PKG_ADD_MKBASH")"
+    printf '#!/bin/sh\nexec %s "$@"\n' "${REAL_BASH:-/bin/bash}" > "$PKG_ADD_MKBASH"
+    chmod 755 "$PKG_ADD_MKBASH"
+fi
+exit 0

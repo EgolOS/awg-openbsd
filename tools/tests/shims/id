@@ -1,2 +1,13 @@
 #!/bin/sh
+# id shim: the sandbox has no real accounts. The default answer is 0 for every
+# query, which is what install.sh's root check (`id -u`) reads and what made
+# `id -u _awgbuild` look present. ID_MISSING_USERS is a space-separated list of
+# names that must report as absent (exit 1), so the suite can model a stock
+# host with no build account without touching the host's /etc/passwd.
+for u in ${ID_MISSING_USERS:-}; do
+    if [ "$u" = "$2" ]; then
+        [ -n "${USERS_DIR:-}" ] && [ -e "$USERS_DIR/$2" ] && break
+        exit 1
+    fi
+done
 echo 0

@@ -1,0 +1,4 @@
+#!/bin/sh
+# usermod shim: record and succeed (the sandbox has no real groups).
+[ -n "$CMDFILE" ] && printf 'usermod %s\n' "$*" >> "$CMDFILE"
+exit 0

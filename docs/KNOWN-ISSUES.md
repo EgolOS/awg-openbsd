@@ -65,7 +65,7 @@ systems or from one test VPS.
 | [KI-18](#ki-18) | low | documented | `--check` is "read-only" for the system but still takes the install lock and allocates a generation |
 | [KI-19](#ki-19) | low | documented | `--rollback` leaves `awg-quick` and configs in place |
 | [KI-20](#ki-20) | low | fixed | Four tracked `.tmp.<pid>` files shipped since v0.2.1-rc1 |
-| [KI-21](#ki-21) | medium | repaired in the candidate | A first install aborted silently when the extraction parent did not exist yet, including a host installed without the src sets |
+| [KI-21](#ki-21) | medium | repaired; native fetch/build entry verified | A first install aborted when a redirected or custom extraction parent did not exist yet |
 | — | — | not run | Everything under [Not run](#not-run) below |
 
 ## Open defects
@@ -470,18 +470,19 @@ installs the `src` sets and this path only appears when they are absent.
 line probed a path that does not exist yet.**
 **Severity:** medium · **Status:** repaired in the candidate
 
-`fetch_sys_sources` accepts an extraction parent that is not there yet — that is
-the state of a host installed without the `src` sets, where `/usr/src` itself is
-absent, and of any redirected `SRCDIR`. The trust note that runs just before the
+`fetch_sys_sources` accepts an extraction parent that is not there yet, for
+example with a redirected `SRCDIR` or a custom disk layout without `/usr/src`.
+The tested stock OpenBSD 8.0 autoinstall layout mounts an empty `/usr/src`
+owned by `root:wsrc` with mode `0775`, even without staged sources. It follows
+the [KI-13](#ki-13) path instead. The trust note that runs just before the
 parent is created resolved the *pending* path with `readlink -f`, and OpenBSD's
 `readlink(1)` is `realpath(3)` (`usr.bin/readlink/readlink.c` rev 1.28): every
 component must exist, so the command fails on a path that is missing. Under the
 script's `set -e` that ended the whole run — exit 1 immediately after the
 `Kernel sources` heading, no diagnostic, the parent never created — for both
-`--kernel-only` and `--all`, which is the path the README's Installation block
-tells a stock host to take. GNU `readlink -f` fails only for a missing
-*intermediate*, so a Linux runner sees the redirected shape of the bug and not
-the stock one.
+`--kernel-only` and `--all`. GNU `readlink -f` fails only for a missing
+*intermediate* component, so Linux tests use a shim to cover OpenBSD's
+behavior when only the final component is missing.
 
 *Closing change:* `note_stock_src_parent()` is a log line and is now written as
 one — a path it cannot resolve returns 0 before anything is said, and the two
@@ -495,8 +496,12 @@ a redirected parent that does not exist and with `$AWG_SRC_PARENT` itself absent
 the verified archive is extracted into it and the run completes. The r9 F3/F4
 harness now carries the two helpers `check_pending_trust` calls and runs under
 `set -e`, so it fails on the unguarded version instead of swallowing the error.
-*Still open:* a native run on a guest installed **without** the `src` sets
-(`/usr/src` absent), in addition to the guest that exercises the KI-13 exception.
+*Native verification:* On OpenBSD 8.0 amd64, runtime `299263b` created the
+missing redirected parent, fetched and signature-verified `sys.tar.gz`, and
+started the unprivileged build. The stock layout was separately verified through
+installation, boot and rollback. The redirected run verifies this fix at the
+fetch/build boundary, not a second end-to-end installation or a host without
+the default `/usr/src` mount.
 
 ## Standing limitations
 
@@ -538,7 +543,7 @@ These are coverage gaps, not failures and not passes. Each one is stated as
 | `make check` on OpenBSD | **not run** | Stage `python3` offline on a native guest and run the suite |
 | `make check-vm` negative gates at the final pin | **not run** | Re-run the four scripted gates (smoke, wire, matrix, stress) on the final-pin guest; the last captures are from an older lab build |
 | Native `--uninstall` round trip | **not run** | install → upgrade → uninstall → stock boot with a fresh SSH session. `--rollback` is proven on the candidate; `--uninstall` is not exercised anywhere |
-| Native install on a guest installed **without** the `src` sets | **not run** | KI-21's path: a guest that skipped the `src` sets, so `/usr/src` is absent when the fetch starts, run through the README block verbatim. Every acceptance on record installed the sets first |
+| Native install on a custom disk layout with no default `/usr/src` mount or directory | **not run** | KI-21 was verified through signed fetch and build entry with a missing redirected parent; the stock installation separately verified the existing, empty `/usr/src` mount |
 | Native `awgctl` pledge and unveil behaviour | **not run** | Run `awgctl` under its real pledge set on the installed kernel and record the refusals |
 | `awgctl up` (the write path) | **not run** | Only `show`/`show -j` were exercised; `up` is additionally blocked on 3.1 configs by KI-15 |
 | Native install → rollback on the published tag | **not run** | Proven on the local candidate (two disposable guests); `v0.4.0` cannot reach that point until KI-01 is published |

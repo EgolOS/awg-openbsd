@@ -64,7 +64,8 @@ fetches `sys.tar.gz` and `src.tar.gz` from the release CDN and verifies them wit
 `signify(1)`, compiles the kernel, `ifconfig`, `awgctl` and `awg-quick` as that
 unprivileged account, backs up `/bsd` and `/sbin/ifconfig` as a pair, and
 publishes everything as one transaction. It ends with `REBOOT REQUIRED` and
-waits for you: **the installer never reboots and never edits your firewall.**
+waits for you: **the installer does not reboot automatically.** The command
+above leaves your PF configuration unchanged; `--pf` explicitly opts in to edits.
 After the reboot, `uname -v` names `AWG.MP` and `ifconfig awg0 create` works.
 What each step prints, and what to do when one of them does not, is in
 [the installation guide](docs/INSTALL.md).

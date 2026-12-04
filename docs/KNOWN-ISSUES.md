@@ -14,11 +14,11 @@ as a trigger, a reproduction recipe or an internal mechanism.
 | Handle | Revision | Standing |
 |---|---|---|
 | Published release | tag `v0.4.0`, commit `95573ed`, `main` | the latest stable tree; **open** below means open here |
-| Local candidate | commit `476af82`, branch `awg-maint/first-install` | `v0.4.0` plus the KI-01/KI-02/KI-03 repairs and the generator/guide work; **not published**, no public branch, and the only revision with a clean native install acceptance ([record](evidence/2026-12-04-native-acceptance/README.md)) |
+| Maintenance candidate | runtime tested at commit `476af82` | `v0.4.0` plus the KI-01/KI-02/KI-03 repairs and the generator/guide work; **not a tagged release**. Clean native installation was verified on this runtime ([record](evidence/2026-12-04-native-acceptance/README.md)) |
 | 2026-12-03 field revision | the revision named in [`docs/evidence/2026-12-03-netcup/`](evidence/2026-12-03-netcup/README.md) §2 | built on `v0.3.0` plus local repairs; not published; one mobile client on one VPS |
 
-Where a row says *repaired in the candidate*, the fix exists only in the local
-candidate and `v0.4.0` is still affected. Where it says *fixed in `v0.4.0`*, the
+Where a row says *repaired in the candidate*, the maintenance candidate contains
+the fix and `v0.4.0` is still affected. Where it says *fixed in `v0.4.0`*, the
 published tag carries the fix.
 
 **Nothing here is production approval.** Every observation comes from disposable

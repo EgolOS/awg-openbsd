@@ -24,7 +24,7 @@ client for interoperability.
 ## Current executed evidence
 
 The newest pass is [`docs/evidence/2026-12-04-native-acceptance/`](evidence/2026-12-04-native-acceptance/README.md):
-the **local candidate** (commit `476af82`, not published) installed cleanly on two
+the **maintenance candidate** (runtime commit `476af82`, not a tagged release) installed cleanly on two
 fresh disposable OpenBSD 8.0 guests — `--check` outcomes, `--tools-only` +
 `--kernel-only` on one guest and `--all` on the other, boot to `AWG.MP#0`,
 `awgctl show`/`show -j` against the installed interface, generated packet-filter

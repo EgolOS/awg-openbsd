@@ -27,7 +27,7 @@ They are not interchangeable, and no result for one may be quoted for another.
 | What | Identity | What it is, and what it proves |
 |---|---|---|
 | Published release | tag `v0.4.0` (commit `95573ed`) | The latest stable tree on `main`. The Linux-host gate is green and it contains the generator and the `awgctl show` fix. A native install from this tag has **not** been proven: `install.sh --all` stops in the `awgctl` build ([KI-01](docs/KNOWN-ISSUES.md#ki-01)) before anything is published, and the two-mode route is documented but not measured at the tag. |
-| Local first-install candidate | commit `476af82`, branch `awg-maint/first-install` | `v0.4.0` plus the reviewed repairs — KI-01/KI-02/KI-03, the generator's packet-filter fix and the rewritten install guide. **Not published, no public branch or tag.** One clean-install acceptance run on two disposable OpenBSD 8.0 guests passed end to end; [record and bounds](docs/evidence/2026-12-04-native-acceptance/README.md). |
+| First-install maintenance candidate | runtime tested at commit `476af82` | `v0.4.0` plus the reviewed repairs — KI-01/KI-02/KI-03, the generator's packet-filter fix and the rewritten install guide. **Not a tagged release.** One clean-install acceptance run on two disposable OpenBSD 8.0 guests passed end to end; [record and bounds](docs/evidence/2026-12-04-native-acceptance/README.md). |
 | 2026-12-03 field revision | the revision named in [the netcup record](docs/evidence/2026-12-03-netcup/README.md) §2 | Built on `v0.3.0` plus local repairs, also **not published**. One mobile client on a carrier network tunnelled through one netcup VPS: legacy and 3.1 profiles, bounded to one device, one path, one session. Predates `v0.4.0`; do not read it as a `v0.4.0` result. |
 
 The candidate passing its acceptance run does **not** make `v0.4.0` installable,
@@ -53,33 +53,16 @@ fetches and signature-verifies them, or you stage them yourself.
 
 ## Install
 
-The walkthrough is [`docs/INSTALL.md`](docs/INSTALL.md). It pins the tree first,
-then preflights, then installs. Start from that pinned checkout, not from the
-default branch:
-
-```sh
-doas pkg_add git bash
-git clone https://github.com/EgolOS/awg-openbsd
-cd awg-openbsd
-git -c advice.detachedHead=false checkout --detach v0.4.0
-[ "$(git rev-parse HEAD)" = 95573ed79893728fa089c0cbc38886eff59fd075 ] \
-  && echo "pinned tree OK" || echo "WRONG COMMIT - stop"
-```
-
-At the published tag the route this page documents is the two-mode subset,
-because the one-shot mode has a known dead end:
-
-```sh
-doas sh install.sh --tools-only    # patched ifconfig + header + awg-quick; no reboot
-doas sh install.sh --kernel-only   # AWG kernel + header; reboot required
-doas reboot
-uname -v                           # must name AWG.MP
-```
+Start with the [installation walkthrough](docs/INSTALL.md). It verifies the
+pinned checkout, prepares the sources and build account, and walks through
+preflight, installation and recovery. Do not reboot if installation fails or
+the pre-reboot checks do not pass. At the published tag the documented route is
+the two-mode subset; the one-shot mode has a known build failure.
 
 > **Do not run `install.sh --all` at `v0.4.0`.** It stops in the `awgctl` build
 > with `-Wmisleading-indentation` under `-Werror` (KI-01) and exits 1 before
-> publishing; the stock pair stays intact. The repair exists only in the local
-> candidate above.
+> replacing the installed pair; the stock pair stays intact on a clean host.
+> The maintenance candidate above contains the repair; `v0.4.0` does not.
 >
 > If you build a tree that *does* reach `--all`, two setup facts decide whether
 > it can finish: the checkout must be traversable by the unprivileged build user

@@ -57,8 +57,8 @@ systems or from one test VPS.
 | [KI-10](#ki-10) | low | documented | A green host suite is not target-OS validation |
 | [KI-11](#ki-11) | low | fixed (#7) | 11 traceability-matrix anchors pointed at release-note lines they no longer described |
 | [KI-12](#ki-12) | medium | fixed (#10) | The citation gate failed on identifiers from the preparation repository |
-| [KI-13](#ki-13) | medium | open (docs workaround) | The installer rejects a stock `/usr/src` as group-writable, blocking the manual-source first install |
-| [KI-14](#ki-14) | medium | open (docs workaround) | `--all` fails inside the `awgctl` build when the checkout is not traversable by `_awgbuild` |
+| [KI-13](#ki-13) | medium | repaired in the candidate | The installer rejected a stock `/usr/src` as group-writable, blocking the manual-source first install |
+| [KI-14](#ki-14) | medium | repaired in the candidate | `--all` failed inside the `awgctl` build when the checkout was not traversable by `_awgbuild` |
 | [KI-15](#ki-15) | medium | open | `awgctl up` refuses the versionless 3.1 configs the generator writes |
 | [KI-16](#ki-16) | low | fixed (docs) | The verification step documented `grep -c awgkey` = 3; the built binary gives 4 |
 | [KI-17](#ki-17) | low | open | The generator emits a duplicated `DNS` value for a single `--dns` |
@@ -315,39 +315,55 @@ with the tag (the trust check and the lock write are unchanged code).
 ### KI-13
 
 **The installer rejects a stock `/usr/src` as group-writable.**
-**Severity:** medium · **Status:** open in code; documented workaround
+**Severity:** medium · **Status:** repaired in the candidate
 
 Stock OpenBSD 8.0 ships `/usr/src` as `drwxrwxr-x root:wsrc`. The installer's
-tree-trust check treats group-write as untrusted and `--check`, `--tools-only`
-and `--all` fail with `untrusted source tree: untrusted: /usr/src owner root mode
+tree-trust check treated group-write as untrusted and `--check`, `--tools-only`
+and `--all` failed with `untrusted source tree: untrusted: /usr/src owner root mode
 drwxrwxr-x (group/other writable)`. The CDN fetch path only creates `/usr/src`
-when it is absent, so a machine that already has the stock directory hits the
+when it is absent, so a machine that already has the stock directory hit the
 same wall. The check itself is the point — it is what stops a local user editing
-`ifconfig.c` between the signature check and the build — so the guide makes the
-directory satisfy it instead of weakening it.
+`ifconfig.c` between the signature check and the build — so the repair narrows
+it rather than weakening it.
 
-*Workaround:* `doas chmod 755 /usr/src` before staging sources
-([`INSTALL.md`](INSTALL.md) §1.2.1). On the acceptance this was the whole fix.
-*What would close it:* `tree_trust` accepting the stock `wsrc` group (or checking
-only the leaf tree the build writes), or `fetch_sys_sources` creating and
-mod-owning its parent unconditionally — plus the guide change, which is in this
-tree.
+*Closing change:* `tree_trust` accepts exactly one group-writable directory,
+through `stock_src_parent()`: the path `$AWG_SRC_PARENT` (default `/usr/src`)
+after `readlink -f`, owner `root`, group `wsrc`, mode exactly `0775` — the
+triple the release ships, and the group that exists to own it. Every other
+group- or other-writable component keeps the old verdict, nothing is chmod'ed to
+make a tree fit, and the run logs which rule passed.
+[`INSTALL.md`](INSTALL.md) §1.2.1 documents the exception and drops the
+`chmod 755 /usr/src` step. `tools/tests/test_installer_direct_first_install.py`
+pins both halves: the stock triple is accepted, and a different group, a non-root
+owner, mode `0777` and an unnamed group-writable parent stay untrusted.
+*Still open:* a native re-run. The acceptance that recorded this used the
+`chmod` workaround, so the exception itself has host-suite evidence only.
 
 ### KI-14
 
 **`--all` fails when the checkout is not traversable by the build user.**
-**Severity:** medium · **Status:** open in code; documented workaround
+**Severity:** medium · **Status:** repaired in the candidate
 
 Running `--all` from a directory under `/root` (mode `0700`) died with
 `make: getcwd: Permission denied` inside the `awgctl` build, before any publish
-and with the pair intact. The installer hands the tree to `_awgbuild` but never
-checks that the ancestor chain is traversable. The identical tree copied to a
+and with the pair intact. The installer handed the tree to `_awgbuild` but never
+checked that the ancestor chain is traversable. The identical tree copied to a
 builder-traversable directory completed.
 
-*Workaround:* keep the checkout somewhere the build user can read and traverse
-([`INSTALL.md`](INSTALL.md) §3.3).
-*What would close it:* verify traversal before invoking `make`, or stage the
-`awgctl` sources into the builder-writable area.
+*Closing change:* `install_awgctl` no longer builds inside the checkout. It
+copies the four files that build — `sbin/awgctl/Makefile`, `awgctl.c`,
+`awgctl.8` and `src/net/if_awg.h`, in that layout, because the Makefile adds
+`-I${.CURDIR}/../../src` — into a `mktemp -d` directory the installer owns and
+hands to the builder instead. Each copy is `cmp -s`-checked against the checkout
+before anything compiles, and the stage is removed once the binary exists, so
+the published `awgctl` is provably the source you cloned. Objects stay in
+`$AWGCTL_OBJDIR` through the environment (KI-02's contract is unchanged), and
+nothing in the operator's tree is chown'ed or chmod'ed.
+[`INSTALL.md`](INSTALL.md) §3.3 drops the "keep the checkout traversable"
+condition. `tools/tests/test_installer_direct_first_install.py` asserts the
+builder is never handed the checkout's `sbin/awgctl` and that the staged copy is
+byte-identical to it.
+*Still open:* a native re-run from a checkout under `/root`.
 
 ### KI-15
 

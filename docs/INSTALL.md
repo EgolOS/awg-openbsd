@@ -17,6 +17,7 @@ OpenBSD by the release process itself.
 | Target OS | OpenBSD 8.0 amd64 (7.9 is compile-only history, not installer/runtime support) |
 | Installer | `install.sh` in the repository root |
 | Tunnel tools | `awg-quick` (script), patched `ifconfig(8)`, optional `awgctl` |
+| Repairs beyond this tag | `--all` completion (KI-01/KI-02/KI-03) and the first-install usability repairs (KI-13/KI-14) live on the `awg-maint/first-install` branch, not on `v0.4.0` — §3.3 |
 
 Two different things are easy to confuse, and the difference decides what you
 may believe:
@@ -86,12 +87,21 @@ order on the object filesystem. The installer prints the free space before it
 compiles, and refuses to publish a relink set when its filesystem cannot hold
 the set plus 100 MB.
 
-Create the unprivileged account that compiles (root fetches and installs, this
-account runs `config`/`make`):
+A normal install (`--tools-only`, `--kernel-only`, `--build-only`, `--all`)
+creates the unprivileged account that compiles when the host has none — root
+fetches and installs, that account runs `config`/`make`. It is created with the
+same command you can run by hand:
 
 ```sh
 doas useradd -s /sbin/nologin _awgbuild
 ```
+
+Nothing else is created. A custom `AWG_BUILD_USER` is never invented: if the
+name you set does not exist the run stops and says so. `--check` never creates
+an account (it reports the missing one and exits 1), and `--allow-root-build`
+— the recovery mode — compiles as root instead of adding anything. The account
+survives the install and `--uninstall`; remove it with
+`doas userdel _awgbuild` if you want it gone.
 
 The installer does not change permissions to make the build fit: it adds this
 account to the group that owns `/usr/obj` (`wobj` on stock 8.0) and, if that is
@@ -100,32 +110,39 @@ that subtree to the builder. You can point the build elsewhere with
 `BSDOBJDIR=<dir>`.
 
 `bash` is the only package the tunnel tools need (`awg-quick` is a bash
-script); the installer runs `pkg_add bash` if it is missing. That fetch is best
-effort: if `pkg_add` fails (offline host, unreachable mirror) the installer
-still prints `Packages OK` and carries on, so `Packages OK` does **not** prove
-bash is present. Check it yourself with `pkg_info -e bash` (or
-`command -v bash`); without bash, `awg-quick` cannot run at all. Kernel and
-`ifconfig` sources are downloaded from the OpenBSD CDN and verified against the
-release's signed `SHA256` list with `signify(1)` — no manual source setup.
+script); the installer runs `pkg_add bash` if it is missing and then verifies
+the interpreter — it must exist, be executable, and parse the `awg-quick` this
+run ships. A `pkg_add` that fails, or that exits 0 without delivering a usable
+bash, stops the run **before** any backup or publish, so there is nothing to
+undo. `Packages OK` therefore does mean bash works. Kernel and `ifconfig`
+sources are downloaded from the OpenBSD CDN and verified against the release's
+signed `SHA256` list with `signify(1)` — no manual source setup.
 
 ### 1.2.1 Source directory trust (read before the first build)
 
 The installer verifies that the source parent and the build tree are not
 group- or other-writable: that check is what stops a local user from editing
 `ifconfig.c` between the signature check and the build, so do not disable it.
-Stock OpenBSD 8.0 ships `/usr/src` as `drwxrwxr-x root:wsrc`, which the check
-rejects, and the installer's own fetch path only creates `/usr/src` when it is
-absent — a host that already has the stock directory therefore needs one
-deliberate mode change before any source is staged there:
 
-```sh
-doas chmod 755 /usr/src          # restore the trust check's own precondition
+Stock OpenBSD 8.0 ships `/usr/src` as `drwxrwxr-x root:wsrc`, and that one
+layout is the single exception the check makes — accepted only while it still
+matches the shipped triple exactly (path `/usr/src`, owner `root`, group
+`wsrc`, mode `0775`). The write bit is answered by the group there: only root
+and members of `wsrc`, the source group the release creates for that purpose,
+can write. Nothing is chmod'ed to make it fit, and the run says which rule
+passed:
+
+```text
+==> note: /usr/src accepted as the stock source parent (root:wsrc 0775) — nothing was chmod'ed
 ```
 
-This applies to the installer's own source fetch and to a host where sources
-were staged by hand. On the 2026-12-04 candidate acceptance both guests hit it
-as `untrusted source tree: untrusted: /usr/src owner root mode drwxrwxr-x
-(group/other writable)`, and `chmod 755` was the whole fix.
+Any other group-writable or other-writable component — a redirected `SRCDIR`
+parent, `/usr/src` owned by someone else, group `wheel` instead of `wsrc`, or
+mode `0777` — is still rejected, and the fix is to change the directory, never
+the check. On the 2026-12-04 acceptance both guests hit this as
+`untrusted source tree: untrusted: /usr/src owner root mode drwxrwxr-x
+(group/other writable)` and needed `doas chmod 755 /usr/src`; that manual step
+is what the exception replaces.
 
 ### 1.3 Back up the boot pair before anything is replaced
 
@@ -200,16 +217,20 @@ There are four first-install outcomes; only the last prints `ready`:
 |---|---|---|
 | `_awgbuild` does not exist | the header lines, then `ERROR: build user _awgbuild does not exist — create it first: useradd -s /sbin/nologin _awgbuild`; no plan | 1 |
 | account exists, `/usr/src/sys` absent (a stock host) | the header, `build user : _awgbuild`, then `readlink: /usr/src/sys: No such file or directory`; no `src trust` line and no plan | 1 |
-| sources present, `/usr/src` group- or other-writable | `src trust: untrusted: /usr/src owner root mode drwxrwxr-x (group/other writable)`; no plan | 1 |
+| sources present, `/usr/src` group- or other-writable in any way other than the stock triple | `src trust: untrusted: /usr/src owner root mode drwxrwxr-x (group/other writable)`; no plan | 1 |
 | `/usr/src/sys` present and trusted | `build user`, `src trust`, `ifconfig trust`, `disk free`, the plan, then `result: ready` | 0 |
 
 The middle row is the normal fresh-host result: `--check` cannot evaluate tree
 trust before the tree exists, so it exits 1 instead of printing a plan. That is
 not a blocker for the install — `--tools-only` fetches its own `ifconfig`
 sources and `--kernel-only` fetches and verifies the kernel sources itself.
-Act on the first row only if the cause is real (create the account); a
-`MISSING` signify key or a non-amd64 machine is a genuine stop. The third row
-is the stock directory mode described in §1.2.1 — fix the mode, not the check.
+The first row is not a blocker either: `--check` deliberately never creates the
+account, while a normal install creates the default one when it is absent (a
+custom `AWG_BUILD_USER` is still never invented). Act on it only if you are
+using a custom name. A `MISSING` signify key or a non-amd64 machine is a
+genuine stop. The third row is a directory that is writable by more than it
+should be — fix the directory, never the check; the stock `root:wsrc 0775`
+`/usr/src` from §1.2.1 is already accepted and prints `trusted`.
 
 A completed run ends like this (the disk figure is from a small guest):
 
@@ -295,27 +316,27 @@ If it refuses on disk space, the numbers it prints are the relink set plus
 `--skip-relink-objects`, but then boot-time relinking fails and `/bsd` is never
 relinked, so prefer making room.
 
-### 3.3 The one-shot form (`--all`) — not at this tag
+### 3.3 The one-shot form (`--all`)
 
 `install.sh --all` is the complete transaction: kernel + patched `ifconfig` +
 header + `awgctl` (+ `awgctl.8`) + `awg-quick`. It is what the historical field
-revision proved. At the published tag the `awgctl` step is still a known dead
-end ([KI-01, KI-02](KNOWN-ISSUES.md)), so on `v0.4.0` do not run it and do not
-build instructions on top of it. Use §3.1 + §3.2.
+revision proved, and it is the form the README documents.
 
-If you are running a tree where that step is repaired (the local candidate, not
-this tag), two setup conditions decide whether `--all` can finish. Both are
-about the unprivileged build user `_awgbuild`, which is handed the checkout:
+At the published `v0.4.0` tag the `awgctl` step is still a known dead end
+([KI-01, KI-02](KNOWN-ISSUES.md)), so on that tag do not run it and do not build
+instructions on top of it — use §3.1 + §3.2. The repair, and the two usability
+repairs below ([KI-13, KI-14](KNOWN-ISSUES.md)), are on the
+`awg-maint/first-install` branch; the README's Installation block names the
+exact revision.
 
-1. **The checkout must be traversable by that user.** A tree under `/root`
-   (mode `0700` on stock OpenBSD) fails inside the `awgctl` build with
-   `make: getcwd: Permission denied`, before anything is published. Keep the
-   checkout in a directory the build user can read and traverse (for example
-   under `/usr/local`), or give it that access deliberately.
-2. **`/usr/src` must pass the trust check** (§1.2.1): `chmod 755 /usr/src` if
-   the stock group-writable mode is present.
-
-Neither condition weakens a check; both make the documented path satisfy it.
+On a tree that carries them, `--all` needs nothing you prepare by hand. It
+creates the build account when the host has none (§1.2), accepts the stock
+`root:wsrc 0775` `/usr/src` (§1.2.1), and builds `awgctl` from a copy of its
+four source files in a directory the installer owns — so the checkout no longer
+has to be readable by `_awgbuild`. That copy is byte-compared against the
+checkout before anything compiles and removed once the binary exists, so the
+`awgctl` that ships is still the source you cloned, and nothing in your tree is
+chown'ed or chmod'ed. Objects still go to `$AWGCTL_OBJDIR`, as in §3.1.
 
 `awgctl` is not required for any tunnel in this guide: `awg-quick` configures
 the interface entirely through `ifconfig(8)`.

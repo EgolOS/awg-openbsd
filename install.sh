@@ -476,14 +476,22 @@ stock_src_parent() {   # stock_src_parent <path> <owner-as-seen> <mode-as-seen>
 # operator and the log record which rule passed and that nothing was chmod'ed.
 note_stock_src_parent() {   # note_stock_src_parent <tree that was accepted>
     local p owner mode
-    p=$(readlink -f "$1")/
+    # This is a log line and nothing else, so no probe here may end the run.
+    # OpenBSD's `readlink -f` is realpath(3) (usr.bin/readlink/readlink.c
+    # rev 1.28), which fails when *any* component is missing — and the pending
+    # extraction path is exactly a path that does not exist yet, which is why
+    # check_pending_trust exists. Under `set -e` an unguarded call aborted the
+    # whole install right before the parent was created (KI-21). A path that
+    # cannot be resolved has nothing to note: say nothing and return 0.
+    p=$(readlink -f "$1" 2>/dev/null) || return 0
+    p="$p/"
     case "$p" in
         "$AWG_SRC_PARENT"/*) ;;
         *) return 0 ;;
     esac
     [ -d "$AWG_SRC_PARENT" ] || return 0
-    owner=$(stat -f '%Su' "$AWG_SRC_PARENT" 2>/dev/null)
-    mode=$(stat -f '%Sp' "$AWG_SRC_PARENT" 2>/dev/null)
+    owner=$(stat -f '%Su' "$AWG_SRC_PARENT" 2>/dev/null) || return 0
+    mode=$(stat -f '%Sp' "$AWG_SRC_PARENT" 2>/dev/null) || return 0
     if stock_src_parent "$AWG_SRC_PARENT" "$owner" "$mode"; then
         log "note: $AWG_SRC_PARENT accepted as the stock source parent (root:wsrc 0775) — nothing was chmod'ed"
     fi
@@ -1794,7 +1802,10 @@ install_awgctl() {
     # with `make: getcwd: Permission denied` before anything was published.
     # Copying the handful of files this build reads costs milliseconds, keeps
     # the operator's tree untouched — no chown inside it, ever — and the cmp
-    # below proves the compiled tool is the shipped source and nothing else.
+    # below shows the staged bytes were the checkout's bytes when they were
+    # copied. It runs before hand_tree_to_builder gives the stage to the
+    # builder, so it is copy fidelity, not a proof of what the compiler read
+    # (KI-14's note in docs/KNOWN-ISSUES.md keeps the same distinction).
     # The layout mirrors the repo because the Makefile's include path is
     # relative (-I${.CURDIR}/../../src, and awgctl.c includes <net/if_awg.h>).
     AWGCTL_SRC=$(mktemp -d "${TMPDIR:-/tmp}/awg-awgctl-src.XXXXXX") \

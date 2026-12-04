@@ -1,6 +1,6 @@
 """Direct first install on a stock OpenBSD guest (PR #12).
 
-Three things stop `doas sh install.sh --all` on a machine that was installed
+Four things stop `doas sh install.sh --all` on a machine that was installed
 from the release media and nothing else:
 
   * the build account `_awgbuild` does not exist, and `resolve_build_user`
@@ -12,6 +12,10 @@ from the release media and nothing else:
     build user cannot traverse — anywhere under `/root` — dies with
     `make: getcwd: Permission denied` (KI-14), and the installer also chowns
     that checkout to the builder as a side effect.
+  * the directory the sources are extracted into may not exist yet — on a host
+    installed without the src sets `/usr/src` itself is absent — and the trust
+    note probed that path with a command that fails on a missing component,
+    which ended the run under `set -e` before the parent was created (KI-21).
 
 Each test below states the *installation-usability* requirement and, where the
 requirement is a restriction, the fail-closed half that must stay true: a
@@ -485,6 +489,156 @@ class AwgctlSourceStaging(DirectFirstInstallBase):
                 if line.startswith('chown') and str(w / 'repo') in line:
                     self.fail('the installer must not change ownership inside '
                               'the operator checkout: %s' % line)
+
+
+# ── E. the extraction parent may not exist yet (KI-21) ───────────────────────
+
+class MissingExtractionParent(DirectFirstInstallBase):
+    """`fetch_sys_sources` extracts into a directory a first install does not
+    have yet. Two shapes: a redirected `SRCDIR` whose parent is missing, and
+    the stock case — a host installed without the src sets, where the source
+    parent itself is absent. The trust note runs *before* the parent is
+    created, so a probe that cannot resolve the path must stay silent; under
+    `set -e` a failing one ended the whole install with no diagnostic."""
+
+    # A tar that honours -C DIR. The shared shim extracts into the caller's
+    # cwd, so the archive would "arrive" no matter where -C pointed; honouring
+    # -C is what makes the assertion below about the new parent meaningful.
+    SHIM_TAR = ('#!/usr/bin/env python3\n'
+                'import subprocess, sys\n'
+                'a = sys.argv[1:]\n'
+                'dest = "."\n'
+                'if "-C" in a:\n'
+                '    i = a.index("-C")\n'
+                '    dest = a[i + 1]\n'
+                '    del a[i:i + 2]\n'
+                'if a and a[0] == "-xzf":\n'
+                '    a = ["-xf", a[1]]\n'
+                'sys.exit(subprocess.call(["/usr/bin/tar", "-C", dest] + a))\n')
+
+    # OpenBSD's readlink(1) is realpath(3) (usr.bin/readlink/readlink.c
+    # rev 1.28): *every* component must exist, so a missing last component
+    # fails too. GNU readlink -f tolerates a missing last component, which is
+    # why the stock-host leg below needs this shim to fail on a Linux runner
+    # the way it fails on the target — the redirected leg fails on both,
+    # because there an intermediate is missing. Plain `readlink` keeps the BSD
+    # meaning (print the link target, fail if it is not a link), since the
+    # install lock slots read their own link text.
+    SHIM_READLINK = ('#!/usr/bin/env python3\n'
+                     'import os, sys\n'
+                     'a = sys.argv[1:]\n'
+                     'if a and a[0] == "-f":\n'
+                     '    for p in a[1:]:\n'
+                     '        try:\n'
+                     '            print(os.path.realpath(p, strict=True))\n'
+                     '        except OSError:\n'
+                     '            sys.exit(1)\n'
+                     'else:\n'
+                     '    for p in a:\n'
+                     '        try:\n'
+                     '            print(os.readlink(p))\n'
+                     '        except OSError:\n'
+                     '            sys.exit(1)\n')
+
+    def release_archive(self, w):
+        """An archive that really carries the sys tree, with the signature that
+        matches it, so extracting it into a fresh parent produces $SRCDIR."""
+        with tarfile.open(w / 'sys.tar', 'w') as tf:
+            tf.add(w / 'sys', arcname='sys')
+        digest = sha256_file(w / 'sys.tar')
+        (w / 'SHA256.sig').write_text('src.tar.gz\t%s\nsys.tar.gz\t%s\n'
+                                      % (digest, digest))
+
+    def path_shims(self, w):
+        """A PATH directory in front of the shared shims: a tar that honours
+        -C and a readlink that behaves like OpenBSD's."""
+        d = w / 'e2eshims'
+        d.mkdir()
+        for name, text in (('tar', self.SHIM_TAR), ('readlink', self.SHIM_READLINK)):
+            p = d / name
+            p.write_text(text)
+            p.chmod(0o755)
+        return d
+
+    def run_into_missing_parent(self, w, parent, extra=None):
+        self.sandbox(w)
+        self.tree(w)                       # the tree the archive carries
+        self.release_archive(w)
+        self.assertFalse(parent.exists(),
+                         'the case is a parent that does not exist yet')
+        # The redirected tree is a different path, so the recorded identity of
+        # its kern_pledge.c is the one the run will look up.
+        with open(w / 'sha256.table', 'a') as f:
+            f.write('%s\t%s\n' % (parent / 'sys' / 'kern' / 'kern_pledge.c',
+                                  upstream_digest('kern/kern_pledge.c.awg')))
+        env = self.env(w, {'SRCDIR': str(parent / 'sys'),
+                           'SRC_TARBALL': str(w / 'sys.tar')})
+        env['PATH'] = str(self.path_shims(w)) + ':' + env['PATH']
+        if extra:
+            env.update(extra)
+        return self.run_install(w, ['--all'], env)
+
+    def assert_extracted_into(self, r, w, parent):
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertIn('Creating source parent %s' % parent, r.stdout,
+                      'the run must say it is creating the missing parent')
+        self.assertIn('Fetching kernel sources from', r.stdout,
+                      'the archive must be fetched into the new parent')
+        self.assertIn('Kernel sources installed to %s' % (parent / 'sys'), r.stdout)
+        self.assertTrue((parent / 'sys' / 'net' / 'if_wg.c').is_file(),
+                        'the verified archive must be extracted under the '
+                        'parent the run just created')
+        self.assertIn('install complete', out)
+
+    def test_redirected_parent_is_created_before_the_archive_is_extracted(self):
+        """F4 through the real installer: SRCDIR outside the stock parent, with
+        no parent yet. Before the guard, the run died right after the
+        `Kernel sources` heading and the parent was never created."""
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d)
+            parent = w / 'build' / 'src'
+            r = self.run_into_missing_parent(w, parent)
+            self.assert_extracted_into(r, w, parent)
+
+    def test_absent_stock_source_parent_does_not_stop_the_run(self):
+        """The README's default path on a host installed *without* the src
+        sets: `$AWG_SRC_PARENT` itself is absent, so the note cannot resolve
+        it and must say nothing rather than abort."""
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d)
+            parent = w / 'usr' / 'src'
+            r = self.run_into_missing_parent(w, parent,
+                                             {'AWG_SRC_PARENT': str(parent)})
+            self.assert_extracted_into(r, w, parent)
+            self.assertNotIn('accepted as the stock source parent', r.stdout,
+                             'a parent that is not there cannot be noted')
+
+    def test_a_run_that_still_cannot_trust_the_parent_fails_closed(self):
+        """The guard must not turn the trust check into a no-op: an untrusted
+        ancestor of the missing parent still stops the run before the fetch."""
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d)
+            parent = w / 'build' / 'src'
+            # The default table row is what makes the sandbox trusted; the
+            # nearest *existing* ancestor of the missing parent is the sandbox
+            # root itself, and a row that makes it group-writable and not the
+            # stock parent must still be refused.
+            self.sandbox(w)
+            self.tree(w)
+            self.release_archive(w)
+            with open(w / 'table', 'a') as f:
+                f.write('%s\tmallory\twheel\tdrwxrwxrwx\t4096\n' % w)
+            env = self.env(w, {'SRCDIR': str(parent / 'sys'),
+                               'SRC_TARBALL': str(w / 'sys.tar')})
+            env['PATH'] = str(self.path_shims(w)) + ':' + env['PATH']
+            r = self.run_install(w, ['--all'], env)
+            self.assertNotEqual(r.returncode, 0,
+                                'an untrusted pending path must still stop the run')
+            self.assertIn('untrusted path', r.stdout + r.stderr)
+            self.assertFalse(parent.exists(),
+                             'nothing may be created under an untrusted ancestor')
+            self.assert_nothing_published(w)
 
 
 if __name__ == '__main__':

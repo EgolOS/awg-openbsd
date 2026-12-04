@@ -26,6 +26,12 @@ Check these first — every one of them has stopped an install:
 the `v0.4.0` tag. Use one of the two blocks below; each names a revision that
 carries the repair.
 
+Both blocks read the `awg-maint/first-install` branch of this repository, so
+they work only once that branch on GitHub carries
+`299263bac0c3eeab72917bc85adf147ca11dfeae` — the last commit that changes
+`install.sh`. Until it does, the checks below print `WRONG REVISION — stop
+here`, and a tree that prints that must not be run at `--all`.
+
 Install from the candidate branch:
 
 ```sh
@@ -33,11 +39,13 @@ doas pkg_add git
 git clone -b awg-maint/first-install --single-branch \
     https://github.com/EgolOS/awg-openbsd.git
 cd awg-openbsd
-git rev-parse HEAD          # compare with the head SHA recorded for this candidate
+# one commit carries the installer repair; check the script you are about to run
+[ "$(git log -1 --format=%H -- install.sh)" = 299263bac0c3eeab72917bc85adf147ca11dfeae ] \
+  && echo "repaired installer OK" || echo "WRONG REVISION — stop here"
 doas sh install.sh --all
 ```
 
-Or pin the exact tested revision. `4fbd8e1f411988588f2751860301ee6a43f34833` is
+Or pin the exact tested revision. `299263bac0c3eeab72917bc85adf147ca11dfeae` is
 the last commit that changes `install.sh`; this page is documentation-only on
 top of it, so both trees build the same artifacts:
 
@@ -45,8 +53,8 @@ top of it, so both trees build the same artifacts:
 doas pkg_add git
 git clone https://github.com/EgolOS/awg-openbsd.git
 cd awg-openbsd
-git -c advice.detachedHead=false checkout --detach 4fbd8e1f411988588f2751860301ee6a43f34833
-[ "$(git rev-parse HEAD)" = 4fbd8e1f411988588f2751860301ee6a43f34833 ] \
+git -c advice.detachedHead=false checkout --detach 299263bac0c3eeab72917bc85adf147ca11dfeae
+[ "$(git rev-parse HEAD)" = 299263bac0c3eeab72917bc85adf147ca11dfeae ] \
   && echo "pinned tree OK" || echo "WRONG COMMIT — stop here"
 doas sh install.sh --all
 ```
@@ -87,8 +95,8 @@ These results apply to the candidate, not to the `v0.4.0` tag, and do not verify
 mobile or public-internet client access for this revision.
 
 The `--all` repairs on top of that candidate (KI-01/KI-02/KI-03, and the
-first-install usability repairs KI-13/KI-14) are covered by the host test suite
-until the next native acceptance run says otherwise.
+first-install usability repairs KI-13/KI-14/KI-21) are covered by the host test
+suite until the next native acceptance run says otherwise.
 
 [Tests and evidence](docs/TESTING.md) · [Known issues](docs/KNOWN-ISSUES.md) ·
 [Releases](https://github.com/EgolOS/awg-openbsd/releases)

@@ -17,7 +17,7 @@ OpenBSD by the release process itself.
 | Target OS | OpenBSD 8.0 amd64 (7.9 is compile-only history, not installer/runtime support) |
 | Installer | `install.sh` in the repository root |
 | Tunnel tools | `awg-quick` (script), patched `ifconfig(8)`, optional `awgctl` |
-| Repairs beyond this tag | `--all` completion (KI-01/KI-02/KI-03) and the first-install usability repairs (KI-13/KI-14) live on the `awg-maint/first-install` branch, not on `v0.4.0` — §3.3 |
+| Repairs beyond this tag | `--all` completion (KI-01/KI-02/KI-03) and the first-install usability repairs (KI-13/KI-14/KI-21) live on the `awg-maint/first-install` branch, not on `v0.4.0` — §3.3 |
 
 Two different things are easy to confuse, and the difference decides what you
 may believe:
@@ -135,6 +135,12 @@ passed:
 ```text
 ==> note: /usr/src accepted as the stock source parent (root:wsrc 0775) — nothing was chmod'ed
 ```
+
+On a stock install `wsrc` has no members besides root, so in practice this
+exception is root-only. The residual is the group membership itself: an account
+added to `wsrc` can replace or rename an entry at the top of `/usr/src` — `sys`,
+for instance — between the signature check and the build, and nothing here
+prevents that. Keep `wsrc` empty.
 
 Any other group-writable or other-writable component — a redirected `SRCDIR`
 parent, `/usr/src` owned by someone else, group `wheel` instead of `wsrc`, or
@@ -324,19 +330,21 @@ revision proved, and it is the form the README documents.
 
 At the published `v0.4.0` tag the `awgctl` step is still a known dead end
 ([KI-01, KI-02](KNOWN-ISSUES.md)), so on that tag do not run it and do not build
-instructions on top of it — use §3.1 + §3.2. The repair, and the two usability
-repairs below ([KI-13, KI-14](KNOWN-ISSUES.md)), are on the
+instructions on top of it — use §3.1 + §3.2. The repair, and the three usability
+repairs below ([KI-13, KI-14, KI-21](KNOWN-ISSUES.md)), are on the
 `awg-maint/first-install` branch; the README's Installation block names the
 exact revision.
 
 On a tree that carries them, `--all` needs nothing you prepare by hand. It
 creates the build account when the host has none (§1.2), accepts the stock
-`root:wsrc 0775` `/usr/src` (§1.2.1), and builds `awgctl` from a copy of its
+`root:wsrc 0775` `/usr/src` (§1.2.1), creates the source parent when the host
+has no `src` sets at all, and builds `awgctl` from a copy of its
 four source files in a directory the installer owns — so the checkout no longer
-has to be readable by `_awgbuild`. That copy is byte-compared against the
-checkout before anything compiles and removed once the binary exists, so the
-`awgctl` that ships is still the source you cloned, and nothing in your tree is
-chown'ed or chmod'ed. Objects still go to `$AWGCTL_OBJDIR`, as in §3.1.
+has to be readable by `_awgbuild`. Each copy is byte-compared with the checkout
+before the build starts and the stage is removed once the binary exists; the
+comparison happens before `_awgbuild` is handed the stage, so it attests to what
+was copied, not to what the compiler read. Nothing in your tree is chown'ed or
+chmod'ed. Objects still go to `$AWGCTL_OBJDIR`, as in §3.1.
 
 `awgctl` is not required for any tunnel in this guide: `awg-quick` configures
 the interface entirely through `ifconfig(8)`.

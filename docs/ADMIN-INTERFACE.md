@@ -201,7 +201,7 @@ wholesale; until then it is a second config path for no measured gain.
   claim. `tools/upstream-diff.py` already does this for `if_wg.c`; extend it to
   the keyword table.
 - **Would OpenBSD take an `awgconf` keyword.** File it on `openbsd-misc` and in
-  upstream PR #2 (`README.md:36-38`); a keyword accepted upstream removes the
+  [upstream PR #2](https://github.com/TrueBad0ur/awg-openbsd-kernel/pull/2); a keyword accepted upstream removes the
   patch entirely, which dominates every other option.
 - **Size of the `hostname.if` parser.** Count the lines in `/etc/rc` that split
   `hostname.awgN` into `ifconfig` arguments, to confirm a single-path keyword

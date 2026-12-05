@@ -574,6 +574,93 @@ class Firewall(unittest.TestCase):
             self.assertIn("vpn.example.org", pf)
             self.assertIn("resolves to", pf)
 
+    # pf's top-level grammar: the words a ruleset line may legally start with.
+    # Anything else is not a PF directive at all. The generator used to emit
+    # `sysctl -w net.inet.ip.forwarding=1' into the .pf.conf, and one such line
+    # makes `pfctl -nf' reject the whole file -- the operator does not lose the
+    # bad line, they lose every rule in the snippet, including the resolver
+    # passes whose position is the point of this class.
+    PF_DIRECTIVES = ("anchor", "binat", "block", "include", "include_if_exists",
+                     "limit", "marker", "match", "nat", "osf", "pass", "rdr",
+                     "scrub", "set", "table")
+
+    # A dual-stack run: BASE already carries the IPv4 tunnel subnet.
+    DUAL = ("--dual-stack", "--subnet", "fd62:31:79::/64")
+
+    def pf_text(self, profile="3.1-core", extra=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            run("new", "--profile", profile, *BASE, *extra, "--seed", SEED,
+                "--output", tmp)
+            return (Path(tmp) / "awg.pf.conf").read_text()
+
+    def test_pf_file_holds_only_pf_directives(self):
+        """No executable shell directive may appear in the ruleset (IPv4 + v6)."""
+        for label, extra in (("ipv4", ()), ("dual-stack", self.DUAL)):
+            for line in self.pf_text(extra=extra).splitlines():
+                text = line.strip()
+                if not text or text.startswith("#"):
+                    continue
+                self.assertIn(
+                    text.split()[0], self.PF_DIRECTIVES,
+                    "%s: %r is not a PF directive. The .pf.conf is loaded by "
+                    "pfctl, not by a shell; a shell command belongs in the "
+                    "server-commands script or in a comment here." % (label, text))
+
+    def test_forwarding_stays_visible_as_a_comment(self):
+        """The fix may not answer "not pf" by deleting the instruction.
+
+        An operator who never enables forwarding gets a tunnel that handshakes
+        and forwards nothing, which is the same silent black hole this file
+        exists to prevent. The setting has to stay readable in the snippet --
+        as a comment, or in a separate file -- not vanish into a diff.
+        """
+        for setting, extra in (("net.inet.ip.forwarding=1", ()),
+                               ("net.inet6.ip6.forwarding=1", self.DUAL)):
+            pf = self.pf_text(extra=extra)
+            hits = [line for line in pf.splitlines() if setting in line]
+            self.assertTrue(hits, "%s is nowhere in the snippet" % setting)
+            for line in hits:
+                self.assertTrue(
+                    line.startswith("#"),
+                    "%s must be commented or kept in a separate file, got an "
+                    "executable line: %r" % (setting, line))
+
+    def test_nat_rules_survive_the_forwarding_fix(self):
+        pf = self.pf_text(extra=self.DUAL)
+        self.assertIn("match out on egress inet from 192.0.2.0/30 to any "
+                      "nat-to (egress:0)", pf)
+        self.assertIn("match out on egress inet6 from fd62:31:79::/64 to any "
+                      "nat-to (egress:0)", pf)
+
+    def test_section_order_is_preserved(self):
+        """scrub < resolver pass < peer block < egress NAT, after any fix."""
+        pf = self.pf_text(extra=self.DUAL).splitlines()
+
+        def first(predicate):
+            return next(i for i, line in enumerate(pf) if predicate(line))
+
+        scrub = first(lambda l: "max-mss" in l)
+        resolver = first(lambda l: l.startswith("pass in quick") and " port 53" in l)
+        block = first(lambda l: l.startswith("block drop in quick"))
+        nat = first(lambda l: l.startswith("match out on egress"))
+        self.assertLess(scrub, resolver, "the scrub moved below the passes")
+        self.assertLess(resolver, block, "a peer block precedes the resolver pass")
+        self.assertLess(block, nat, "the egress NAT moved above the peer blocks")
+
+    def test_pf_snippet_keeps_its_reasons(self):
+        """The comments are the product here, not decoration."""
+        pf = self.pf_text()
+        for needle in ("ORDER IS LOAD-BEARING", "pfctl -nf", "MSS clamp",
+                       "shared resolver passes", "per-peer restrictions",
+                       "forwarding and NAT", "client side: keep the endpoint"):
+            self.assertIn(needle, pf, "the snippet lost %r" % needle)
+
+    def test_pf_file_mode_is_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run("new", "--profile", "3.1-core", *BASE, "--seed", SEED, "--output", tmp)
+            mode = (Path(tmp) / "awg.pf.conf").stat().st_mode & 0o777
+            self.assertEqual(mode, 0o600, "the pf snippet is world-readable")
+
     def test_pfctl_syntax_check(self):
         """`pfctl -nf' on the emitted ruleset, when this host has pf.
 

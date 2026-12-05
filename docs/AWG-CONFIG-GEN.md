@@ -13,6 +13,14 @@ tool writes is either accepted by an AmneziaWG client or rejected loudly here.
 
 ## Quick start
 
+Prerequisites, all of them ordinary: Python 3 (the tool is one `python3` script,
+no third-party imports), a checkout of this repository, and a run from the
+repository root, because the commands below call `tools/awg-config-gen` by that
+relative path. Generating a tunnel needs no root and touches no interface;
+installing the server half on the OpenBSD host is a separate, privileged step
+(`docs/INSTALL.md`).
+
+<!-- awg-gen-example:quick-start -->
 ```sh
 # 1. one tunnel, one client
 tools/awg-config-gen new --profile 3.1-full \
@@ -20,25 +28,42 @@ tools/awg-config-gen new --profile 3.1-full \
     --subnet 10.8.0.0/24 \
     --dns 10.8.0.1 \
     --endpoint vpn.example.org --port 51820 \
-    --output /root/awg
+    --output "$HOME/awg"
 
 # 2. add a second client later
-tools/awg-config-gen peer --manifest /root/awg/awg0.manifest.json --peer-name laptop
+tools/awg-config-gen peer --manifest "$HOME/awg/awg0.manifest.json" --peer-name laptop
 
-# 3. check a file you did not generate
-tools/awg-config-gen check /root/awg/awg0.phone.conf --manifest /root/awg/awg0.manifest.json
+# 3. check the first client file against the manifest
+tools/awg-config-gen check "$HOME/awg/awg0.phone.conf" --manifest "$HOME/awg/awg0.manifest.json"
+
+# 4. and the second one
+tools/awg-config-gen check "$HOME/awg/awg0.laptop.conf" --manifest "$HOME/awg/awg0.manifest.json"
 ```
+<!-- /awg-gen-example:quick-start -->
 
-The three commands above run in order, verbatim. Two things the example is
+The four commands above run in order, verbatim, as an ordinary user. They are
+not a transcription of a tested run: `make check-tests` reads this block off
+this page, accepts only these four `tools/awg-config-gen` command lines —
+anything else is refused before anything runs — and starts the generator
+itself into a scratch `$HOME`, so the arguments you copy and the arguments
+that are tested are the same. Two things the example is
 deliberately doing:
 
 - **A `/24`, not a `/30`.** A `/30` has exactly two usable hosts — the server and
   one client — so step 2 would fail with `no free address left in the IPv4
   tunnel subnet`. Size the subnet for the number of clients you intend to add:
   a `/24` is 253 peers, a `/29` is five.
-- **The resolver address is not on the peer subnet.** `--dns 10.8.0.1` is a
-  separate address that happens to be reachable through the tunnel; it is never
-  derived from `--subnet`, and every client file carries that same address.
+- **One resolver address, chosen here, never invented by the tool.**
+  `--dns 10.8.0.1` is the server's own tunnel address — the first host of
+  `10.8.0.0/24`, which is what makes it reachable through the tunnel at all —
+  so every peer's queries arrive at the server, and the server is where you run
+  the resolver or forward from it. The generator never derives a resolver from
+  `--subnet`: omit `--dns` and you get this same documented default, pass it and
+  every client file carries exactly what you wrote. Note what that placement
+  means for the ruleset: `10.8.0.1` is inside the tunnel subnet, so it is also
+  inside the `10.0.0.0/8` entry of the per-peer deny list, and the resolver pass
+  sitting above the block is the only reason DNS still works. That is the
+  ordering the resolver section further down is about.
 
 `new` writes into `--output` (created `0700`, files `0600`). Nothing is written
 outside it, and no key is ever printed to stdout.
@@ -203,14 +228,30 @@ would use to refuse it.
 
 ```sh
 python3 tools/tests/test_awg_config_gen.py
+python3 tools/tests/test_awg_config_gen_guide.py
 ```
 
-77 tests: golden bytes per profile, RFC 7748 vectors, allocator and exclusion
-behaviour, and negative cases (inverted `H` ranges, 3.1 fields in a legacy
-profile, duplicate addresses, tampered keys, `--dual-stack` without a v6
-subnet, endpoint with no port). The MTU cases pin both halves of the rule above:
-the warning is present in the manifest and the client file, it is absent from
-stderr, and a `3.1-full` run under 1200 is never told it is running `max`.
+83 + 10 tests, both discovered by `make check-tests`. The first file covers
+golden bytes per profile, RFC 7748 vectors, allocator and exclusion behaviour,
+and negative cases (inverted `H` ranges, 3.1 fields in a legacy profile,
+duplicate addresses, tampered keys, `--dual-stack` without a v6 subnet, endpoint
+with no port). The MTU cases pin both halves of the rule above: the warning is
+present in the manifest and the client file, it is absent from stderr, and a
+`3.1-full` run under 1200 is never told it is running `max`. The PF cases pin
+the ordering rules and one more: every non-comment line of the emitted
+`.pf.conf` must start with a PF directive, so a shell command can never be
+written into a file `pfctl` has to parse — while the forwarding setting itself
+must still appear there, as a comment, because a snippet that silently stops
+telling the operator to enable forwarding is its own quiet failure.
+
+The second file does not restate any command. It reads the marked block out of
+the Quick start above and runs those four commands — `new`, `peer`, and a
+`check` of each client file — into a scratch `$HOME`, refusing any line that is
+not one of them before anything starts. It then asserts the first peer's client
+file and the server private key are unchanged after the second peer was added.
+Comparisons are digests and messages are scrubbed, so the run proves key
+preservation without printing a key.
+
 Re-record goldens only with `AWG_UPDATE_GOLDEN=1` after an intended output
 change; the golden file masks key material and keeps everything else
 byte-exact.

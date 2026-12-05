@@ -323,6 +323,65 @@ class InstallerR6Staging(unittest.TestCase):
                             'awgctl.8 must be installed with awgctl')
             self.assertFalse((w / 'if_awg.h').exists())
 
+    def test_awgctl_staging_directs_objects_via_makeobjdir_env(self):
+        """KI-02: the awgctl build must direct objects with MAKEOBJDIR in the
+        *environment*, not a command-line OBJDIR= assignment.
+
+        Native make resolves its object directory once at startup from
+        getenv("MAKEOBJDIR") (usr.bin/make/main.c setup_CURDIR_OBJDIR; native
+        read-back 56-build.txt: B1 `make OBJDIR=` keeps .OBJDIR at ./obj, B2
+        the env form reaches the directed directory). The shim's awgctl branch
+        models that placement and records the environment it saw, so this
+        test rejects the argv form for the right reason: with the argv form
+        the binary never reaches the directed directory and the installer
+        dies before publish.
+        """
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d)
+            self.sandbox(w, with_sys_header=True)
+            self.tree(w)
+            r = self.run_install(w, ['--all'], self.env(w))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            # The directory the installer itself announced, under the run TMPDIR.
+            m = re.search(r'Building awgctl \(objects in (\S+)\)', r.stdout)
+            if m is None:
+                self.fail('the run must announce the awgctl object '
+                          'directory: %s' % r.stdout)
+            objdir = m.group(1)
+            self.assertTrue(objdir.startswith(str(w)),
+                            'object directory %s must be under TMPDIR %s'
+                            % (objdir, w))
+            cmd = (w / 'cmdfile').read_text()
+            env_lines = [ln for ln in cmd.splitlines()
+                         if ln.startswith('make awgctl env ')]
+            self.assertEqual(len(env_lines), 1,
+                             'exactly one awgctl build expected: %s' % cmd)
+            # The environment form reached make, with the directed value.
+            self.assertEqual(env_lines[0],
+                             'make awgctl env MAKEOBJDIR=%s' % objdir)
+            # The argv line of that same invocation (the record line just
+            # above the env line) must not carry a command-line OBJDIR=
+            # assignment. \b keeps MAKEOBJDIR= from matching.
+            lines = cmd.splitlines()
+            argv_line = lines[lines.index(env_lines[0]) - 1]
+            self.assertTrue(argv_line.startswith('make '), argv_line)
+            self.assertIsNone(re.search(r'\bOBJDIR=', argv_line),
+                              'KI-02: native make ignores a command-line '
+                              'OBJDIR=; the awgctl build must not use it: %s'
+                              % argv_line)
+            # Directed placement proven end to end: the published binary is
+            # the one from the directed directory.
+            self.assertTrue((w / 'usr' / 'local' / 'sbin' / 'awgctl').exists())
+            # No stray source outputs: the source directory gained no binary,
+            # no objects, no object directory of its own.
+            src = w / 'repo' / 'sbin' / 'awgctl'
+            self.assertFalse((src / 'awgctl').exists(),
+                             'the binary must not be left in the source directory')
+            self.assertFalse((src / 'obj').exists(),
+                             'no object directory may appear in the source tree')
+            self.assertEqual(list(src.glob('*.o')), [],
+                             'no object files in the source directory')
+
     # AWG-014 negative control: the builder owns $WORK after
     # hand_tree_to_builder, so the staged header is writable between the
     # compile and the publish. The published bytes must be the mutated stage,

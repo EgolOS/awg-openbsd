@@ -20,9 +20,10 @@ if not a:
 with open(os.environ.get("CMDFILE", "/dev/null"), "a") as f:
     f.write("mkdir %s\n" % " ".join(sys.argv[1:]))
 if parents:
-    os.makedirs(a[0], exist_ok=True)
-    if mode is not None:
-        os.chmod(a[0], int(mode, 8))
+    for p in a:
+        os.makedirs(p, exist_ok=True)
+        if mode is not None:
+            os.chmod(p, int(mode, 8))
 else:
     for p in a:
         try:

@@ -1311,12 +1311,25 @@ def pf_snippet(p, keys):
             lines.append("pass in quick on %s %s from %s to any label \"%s\""
                          % (iface, family, addr, label))
 
+    # Forwarding is a shell setting, not a PF directive, and the difference is
+    # not cosmetic: `pfctl -nf' aborts on a `sysctl' line and takes every rule
+    # in the file down with it, resolver passes included. The instruction stays
+    # here as a comment rather than disappearing, because an operator who never
+    # enables forwarding gets a tunnel that handshakes, answers ping and
+    # forwards nothing -- the same silent black hole the ordering above exists
+    # to prevent. It is commented so the file stays loadable as written.
     lines += ["", "# --- 3. forwarding and NAT for the tunnel subnet ---",
-              "sysctl -w net.inet.ip.forwarding=1"]
+              "# IP forwarding is a shell setting, not a PF rule: a `sysctl' line",
+              "# here is a syntax error, and pfctl would reject this whole file",
+              "# instead of loading the rules above. Turn it on in the shell",
+              "# before `pfctl -f', or put it in /etc/sysctl.conf so it survives",
+              "# the next reboot:",
+              "#   sysctl -w net.inet.ip.forwarding=1"]
     for net in v4_subnets:
         lines.append("match out on egress inet from %s to any nat-to (egress:0)" % net)
     if v6_subnets:
-        lines.append("sysctl -w net.inet6.ip6.forwarding=1")
+        lines.append("# The IPv6 half of a dual-stack tunnel has its own switch:")
+        lines.append("#   sysctl -w net.inet6.ip6.forwarding=1")
         for net in v6_subnets:
             lines.append("match out on egress inet6 from %s to any nat-to (egress:0)" % net)
     lines += [

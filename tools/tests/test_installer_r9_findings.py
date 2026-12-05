@@ -2,7 +2,11 @@
 
 Every test here runs the shipped shell functions from install.sh (extracted
 verbatim, PATH-shimmed) — none of them restates the logic in Python, so a
-repaired or re-broken function changes the result. The cases are written as
+repaired or re-broken function changes the result. The extracted bodies run
+under `set -e`, like the shipped script: a harness that swallows a failing
+command substitution proves nothing about a script that aborts on one, and a
+helper the shipped function calls must be in the body (the KI-21 readlink
+defect passed these tests exactly that way). The cases are written as
 green / broken / green triples where the finding was a red gate: a green run
 proves the fix, the broken leg proves the check can still fail, and the third
 leg proves the state is recoverable.
@@ -728,7 +732,17 @@ class SourceFetch(ShRunner, unittest.TestCase):
                 '[ -n "$out" ] && echo archive > "$out"\n'
                 'exit 0\n')
     VERIFY_STUB = 'verify_release_file() { log "verified $1"; }\n'
-    BODY = (extract('tree_trust') + '\n' + extract('tree_trust_pending') + '\n'
+    # The shipped script runs under `set -e`, and these functions are only
+    # faithful when the harness does too: without it a failing command
+    # substitution inside a helper is swallowed and the test passes on a path
+    # the installer aborts. check_pending_trust calls the stock-parent helpers,
+    # so they are part of the body — leaving them out made the F3/F4 tests
+    # "pass" on a `command not found` while the shipped function died (KI-21).
+    BODY = ('set -e\n'
+            + extract('tree_trust') + '\n'
+            + extract('stock_src_parent') + '\n'
+            + extract('note_stock_src_parent') + '\n'
+            + extract('tree_trust_pending') + '\n'
             + extract('check_pending_trust') + '\n' + extract('fetch_sys_sources')
             + '\n' + VERIFY_STUB + 'fetch_sys_sources\n')
 
@@ -736,6 +750,12 @@ class SourceFetch(ShRunner, unittest.TestCase):
         return {'SRCDIR': str(srcdir), 'WORK': str(w),
                 'CDN': 'https://cdn.invalid/pub/OpenBSD', 'CMDFILE': str(w / 'cmd'),
                 'REPODIR': str(w), 'STAT_TABLE': str(w / 'table'),
+                # The F3 fixtures model /usr/src as `w/usr/src`, so the stock
+                # source parent the note compares against is that path: it is
+                # a symlink in the F3 case and absent in the F4 case, and
+                # neither may be accepted as the stock triple here (the table
+                # rows carry no group column, so the group check fails closed).
+                'AWG_SRC_PARENT': str(w / 'usr' / 'src'),
                 'AWG_BUILD_USER': '_awgbuild', 'BUILD_USER': '_awgbuild'}
 
     def table(self, w, rows):

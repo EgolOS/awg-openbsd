@@ -1,0 +1,15 @@
+#!/bin/sh
+# useradd shim: record and succeed (the sandbox has no real accounts).
+# USERADD_RC forces the exit status, so the suite can prove the installer
+# aborts before it publishes anything when account creation fails. On success
+# it writes a marker under USERS_DIR, which is what makes the `id` shim report
+# the account as known from then on.
+[ -n "$CMDFILE" ] && printf 'useradd %s\n' "$*" >> "$CMDFILE"
+[ "${USERADD_RC:-0}" = 0 ] || exit 1
+for a in "$@"; do
+    case "$a" in -*) ;; *) login_name=$a ;; esac
+done
+if [ -n "${USERS_DIR:-}" ] && [ -n "${login_name:-}" ]; then
+    /bin/mkdir -p "$USERS_DIR" && : > "$USERS_DIR/$login_name"
+fi
+exit 0

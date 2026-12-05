@@ -23,11 +23,22 @@ client for interoperability.
 
 ## Current executed evidence
 
-The newest pass is [`docs/evidence/2026-12-03-netcup/`](evidence/2026-12-03-netcup/README.md):
-a local OpenBSD 8.0 rehearsal of a revision built on top of `v0.3.0`, followed by
-a native install, a reboot and a real mobile client test on a netcup VPS. It is a
-sanitized summary rather than a transcript, and it names the exact revision it
-tested — that revision is local-only and is **not** the published tag.
+The newest pass is [`docs/evidence/2026-12-04-native-acceptance/`](evidence/2026-12-04-native-acceptance/README.md):
+the **maintenance candidate** (runtime commit `476af82`, not a tagged release) installed cleanly on two
+fresh disposable OpenBSD 8.0 guests — `--check` outcomes, `--tools-only` +
+`--kernel-only` on one guest and `--all` on the other, boot to `AWG.MP#0`,
+`awgctl show`/`show -j` against the installed interface, generated packet-filter
+files parsed with `pfctl -nf`, a handshake followed by hash-verified transfers in
+both directions, and a paired `--rollback` to the stock kernel with a fresh
+pinned SSH session. It is a sanitized summary, it names its exact revision, and
+it does not describe the published tag: `install.sh --all` at `v0.4.0` stops in
+the `awgctl` build (KI-01).
+
+Before that, [`docs/evidence/2026-12-03-netcup/`](evidence/2026-12-03-netcup/README.md)
+records a local OpenBSD 8.0 rehearsal of a revision built on top of `v0.3.0`,
+followed by a native install, a reboot and a real mobile client test on a netcup
+VPS. It is also a sanitized summary and its revision is local-only and **not** the
+published tag.
 
 Open defects, documentation gaps and every area with no evidence either way are
 consolidated in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md) with a severity, a status and

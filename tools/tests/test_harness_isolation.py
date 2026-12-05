@@ -153,7 +153,7 @@ step() {{ :; }}
 log() {{ :; }}
 die() {{ echo "die: $1" >&2; exit 1; }}
 hand_tree_to_builder() {{ :; }}
-builder_make() {{ ( cd "$1" && shift && sh "{SHIM}" "$@" ); }}
+builder_make() {{ d=$1; shift; ea=; ma=; for a in "$@"; do case "$a" in ENV:*) ea="$ea ${{a#ENV:}}" ;; *) ma="$ma \\"$a\\"" ;; esac; done; ( cd "$d" && eval "env $ea sh \\"{SHIM}\\"$ma" ); }}
 {body}
 install_awgctl
 echo "ARTIFACT=$AWGCTL_ARTIFACT"

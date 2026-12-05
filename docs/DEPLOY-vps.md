@@ -10,13 +10,23 @@ benchmark is run. The current lab is 2 vCPU / 1 GB per VM, not this target profi
 installer on a production or remote-only host until trusted build isolation and
 paired recovery have been rehearsed; see `RUNBOOK-sysupgrade.md`.
 
+**Installer walkthrough:** this page covers only what is specific to a VPS.
+Dependencies, the pinned checkout, preflight, the install modes, the first
+tunnel, the full-tunnel firewall/DNS work and recovery are in
+[`INSTALL.md`](INSTALL.md). Read that first; do not start from a one-shot
+`install.sh --all` recipe found elsewhere — at the published pin that mode stops
+in the `awgctl` build and publishes nothing (see `INSTALL.md` §0 and §3.3).
+
 ## 0. Before you start
 
 - A local build is much faster than building on a 1 vCPU VPS. If you can,
   build once per release on a faster machine and copy `/bsd` over (see
   `RUNBOOK-sysupgrade.md`), or accept a 35–50 minute build on the VPS.
-- 120 MB of free space in `/usr` is not enough for the build; you need about
-  2.5 GB. Either grow the disk or build in `/home/build` as the lab does.
+- 120 MB of free space in `/usr` is not enough. The installer's own figures are
+  about 1 GB for the kernel objects plus ~677 MB for the KARL relink set, with
+  the previous relink set kept until the next generation commits: budget roughly
+  2.2 GB under `/usr`, and the same order on the object filesystem. Either grow
+  the disk or build in `/home/build` as the lab does.
 
 ## 1. First boot
 
@@ -28,20 +38,22 @@ Log in as `root` (or the provider account), then:
 
 ```sh
 # a normal user with doas beats root ssh (root ssh needs a password here)
-useradd -m -G wheel <user>
-passwd <user>
+user=alice                  # replace with the account name you want
+useradd -m -G wheel "$user"
+passwd "$user"
 
 # key-based ssh only
-mkdir -p /home/<user>/.ssh && chmod 700 /home/<user>/.ssh
-echo '<your public key>' > /home/<user>/.ssh/authorized_keys
-chown -R <user>:<user> /home/<user>/.ssh && chmod 600 /home/<user>/.ssh/authorized_keys
+mkdir -p "/home/$user/.ssh" && chmod 700 "/home/$user/.ssh"
+echo '<your public key>' > "/home/$user/.ssh/authorized_keys"
+chown -R "$user:$user" "/home/$user/.ssh"
+chmod 600 "/home/$user/.ssh/authorized_keys"
 
 echo 'permit persist :wheel' > /etc/doas.conf
 chmod 600 /etc/doas.conf
 
 # sshd: no root, keys only
-sed -i 's/^#PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
-sed -i 's/^#PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+sed -i '' 's/^#PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
+sed -i '' 's/^#PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
 rcctl restart sshd
 ```
 
@@ -50,49 +62,37 @@ Check that you can log in as the new user **before** closing the console.
 ## 2. Keep the stock kernel
 
 `sysupgrade` will overwrite `/bsd`, so keep a copy of what the provider shipped
-and of every kernel you build:
+before the first install. Use the block in [`INSTALL.md`](INSTALL.md) §1.3: it
+creates `/root/kernels` at `0700`, refuses to overwrite existing copies, and
+saves `/bsd`, `/sbin/ifconfig` and `/var/db/kernel.SHA256` together with the
+kernel hash.
 
-```sh
-doas mkdir -p /root/kernels
-doas cp /bsd /root/kernels/bsd-stock-$(uname -r)
-```
+To read a kernel hash use `sha256 -q /bsd`; to verify the **on-disk** kernel
+against the kernel database use `sha256 -C /var/db/kernel.SHA256 /bsd`. That
+does not prove which kernel the bootloader loaded — `uname -v` reports the
+running kernel and is a separate check.
 
 ## 3. Build and install
 
-`awg-quick` is bash, and OpenBSD ships ksh — install the dependency first, or
-`awg-quick` fails with "No such file or directory" even though the file exists:
+Follow [`INSTALL.md`](INSTALL.md) §1.4 for the pinned `v0.4.0` checkout, then
+§2–§4: create the `_awgbuild` account, run `doas sh install.sh --check`, then
+`--tools-only` followed by `--kernel-only`, and reboot. `bash` and the kernel
+sources are handled by the installer; you still need `git` to get the tree. The
+`System packages` step prints `Packages OK` even when `pkg_add bash` failed, so
+confirm bash yourself (`pkg_info -e bash`) before using `awg-quick`.
 
-```sh
-doas pkg_add bash
-```
-
-Then:
-
-```sh
-doas pkg_add git
-git clone https://github.com/EgolOS/awg-openbsd /root/awg-openbsd
-cd /root/awg-openbsd
-doas ./install.sh --check        # reports missing keys/sources; changes nothing
-doas ./install.sh --all          # tools + kernel, ~35-50 min on 1 vCPU
-doas reboot
-```
-
-After the reboot, before anything else:
-
-```sh
-uname -v                          # AWG.MP#1 or later
-strings /sbin/ifconfig | grep -c awgkey   # 3
-doas ifconfig awg0 create && doas ifconfig awg0 destroy
-```
-
-If `ifconfig` does not know `awgkey`, the patched binary did not land — see the
-`awgkey: bad value` note in `docs/TESTING.md`.
+The two-mode subset is the documented route at the published pin because the
+`awgctl` build is still a known dead end there; no installer mode, including
+that subset, has been measured end to end at the pin. `install.sh --all` was
+proven end to end only on the unpublished field revision, so it is not an
+instruction this page can give. A disposable VPS is still a VPS: keep the
+provider console open across the reboot.
 
 ## 4. Firmware / panic behaviour
 
 ```sh
 # a panic should reboot, not drop to the debugger nobody is watching
-echo 'ddb.panic=0' >> /etc/sysctl.conf
+printf 'ddb.panic=0\n' | doas tee -a /etc/sysctl.conf
 doas sysctl ddb.panic=0
 ```
 
@@ -124,37 +124,36 @@ doas rcctl enable pf
 
 Adjust the port to what the tunnel uses and keep `22` reachable; if you move
 ssh to another port, change both the rule and `sshd_config` in one session over
-the console, not over ssh.
+the console, not over ssh. The resolver pass and its ordering rule, and the MTU
+caveat for 3.1 profiles, are in [`INSTALL.md`](INSTALL.md) §7.2–§7.3.
 
 ## 6. Tunnel
 
-```sh
-doas mkdir -p /etc/amnezia/amneziawg && doas chmod 700 /etc/amnezia/amneziawg
-# write the server config (see examples/server.conf.example)
-doas cp server.conf /etc/amnezia/amneziawg/vpn.conf
-doas chmod 600 /etc/amnezia/amneziawg/vpn.conf
-doas awg-quick up vpn
+The first-tunnel walkthrough, including key generation, the split-tunnel
+variant and the client file rules (never add `Version` to a client config), is
+[`INSTALL.md`](INSTALL.md) §6. On the server the config goes in
+`/etc/amnezia/amneziawg/<name>.conf` with mode `0600` and directory `0700`, and
+`awg-quick` lives in `/usr/local/sbin`.
+
+Enable at boot only after the manual test works, by editing the file as root
+(`doas vi /etc/rc.local`) and adding this line before any `exit 0`:
+
+```text
+awg-quick up vpn
 ```
 
-`awg-quick` lives in `/usr/local/sbin` (base system paths belong to the OS, not
-to a script we install). It prints the interface state; verify with
-`doas ifconfig awg0` and
-`doas awg-quick show vpn`. Handshake counters stay at zero until a client
-connects — that is normal.
-
-Enable at boot:
-
-```sh
-echo 'awg-quick up vpn' >> /etc/rc.local     # or a small rc.d script
-```
+(or a small rc.d script). This page does not add it for you; it is a persistent
+change, so remove the line to stop starting the tunnel at boot.
 
 ## 7. Client side
 
-Generate the client config with the obfuscation parameters that match the
-receiver for S1–S4, H1–H4 and HeaderProtectionKey; handshake trailer acceptance
-must accommodate the sender. Junk and I1–I5 are sender-local, not matching keys.
-See the source-qualified matrix in `ENGINEERING-REPORT.md`. The generator writes
-a new 0600 pair file by default, with explicit `--stdout` for plaintext export.
+Use the client half of a pair generated on the server; the obfuscation values
+for S1–S4, H1–H4 and HeaderProtectionKey must match the receiver, and the
+handshake trailer acceptance must accommodate the sender. Junk and I1–I5 are
+sender-local, not matching keys. See the source-qualified matrix in
+`ENGINEERING-REPORT.md`. The generator writes a new 0600 pair file by default,
+with explicit `--stdout` for deliberate plaintext export
+([`INSTALL.md`](INSTALL.md) §6, [`AWG-CONFIG-GEN.md`](AWG-CONFIG-GEN.md)).
 
 ## 8. What to watch
 
@@ -166,12 +165,28 @@ a new 0600 pair file by default, with explicit `--stdout` for plaintext export.
 | `ifconfig: SIOCSAWG: Invalid argument` on one `S` value | header protection needs all four `S` values in one command |
 | machine disappears after a config change | old kernel without the bounds: reinstall from a current tree |
 
+The full symptom-to-check table, including DNS-only failures and installer
+preflight failures, is [`INSTALL.md`](INSTALL.md) §8.
+
 ## 9. Backup and rollback
 
-- Keep `/root/kernels/bsd-<release>` for every release you run; restoring is
-  one `cp` and a reboot.
+- Before the first install keep the stock pair (`/bsd`, `/sbin/ifconfig`,
+  `/var/db/kernel.SHA256`) in `/root/kernels` as [`INSTALL.md`](INSTALL.md) §1.3
+  shows. Those copies are for checking what you have, not for hand-copying a
+  single binary back — the kernel and `ifconfig` are a pair.
 - Keep `/etc/amnezia/amneziawg/*.conf` in your password manager or an
   encrypted store, not in git.
-- Rollback path: boot the stock kernel (`vmctl start -c -b /root/kernels/bsd-stock-8.0`),
-  fix the build, boot again. The driver is a separate pseudo-device, so a
-  stock kernel with no `awg` interfaces is a fully working machine.
+- `doas sh install.sh --rollback && doas reboot` returns to the **previous
+  generation**; the reboot runs only when the restore exited 0. After
+  `--tools-only` then `--kernel-only` that means the stock kernel with the
+  patched `ifconfig` — the machine boots but has no `awg(4)` device. It is not
+  the stock baseline.
+- For the stock baseline run `doas sh install.sh --uninstall && doas reboot`
+  (again, the reboot is gated on a zero exit), then verify both
+  `/var/db/kernel.SHA256` and `uname -v`
+  ([`INSTALL.md`](INSTALL.md) §9).
+- On a VPS that does not boot, use the provider console and boot
+  `/bsd.awg-prev.<generation>` (recorded in
+  `/var/db/awg-install/manifest`), then run `--rollback`. `/obsd` is the
+  bootloader's fallback kernel, not a ramdisk; the ramdisk for a rescue boot is
+  `/bsd.rd` from the release media.

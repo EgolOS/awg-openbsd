@@ -17,9 +17,15 @@ CDN=https://cdn.openbsd.org/pub/OpenBSD
 
 # AWG-014: root fetches and verifies, an unprivileged account compiles, root
 # installs. AWG-029: /bsd and /sbin/ifconfig are backed up and restored as a pair.
+AWG_BUILD_USER_DEFAULT=_awgbuild
 AWG_BUILD_USER=${AWG_BUILD_USER:-_awgbuild}
 BUILD_USER=""
 ALLOW_ROOT_BUILD=no
+# The directory the release ships its source trees in. Stock OpenBSD creates it
+# group-writable (root:wsrc 0775); stock_src_parent() is the only place that
+# fact is allowed to matter, and it is overridable so the suite can exercise
+# that one rule against a sandbox instead of a real /usr/src.
+AWG_SRC_PARENT=${AWG_SRC_PARENT:-/usr/src}
 INSTALL_DB=${INSTALL_DB:-/var/db/awg-install}
 MANIFEST=$INSTALL_DB/manifest
 # AWG-014 R1 (D-2): the fsync helper is compiled once into the root-owned
@@ -365,6 +371,30 @@ check_root() {
     [ "$(id -u)" -eq 0 ] || die "Run as root"
 }
 
+# A stock OpenBSD host has no build account, and creating the *shipped default*
+# one is exactly the step the guide already tells the operator to run by hand
+# (`useradd -s /sbin/nologin _awgbuild`), so a normal install does it instead of
+# stopping. Nothing else is created, on purpose:
+#   * a custom AWG_BUILD_USER stays the operator's responsibility — the
+#     installer never invents an account it was explicitly told to use;
+#   * --check reports and never writes (check_plan calls resolve_build_user
+#     directly, never this function);
+#   * --allow-root-build is the recovery path: it compiles as root and adds no
+#     account;
+#   * --rollback/--uninstall compile nothing and never reach this function.
+# The account is left in place afterwards (including by --uninstall, which
+# removes AWG artifacts, not accounts); docs/INSTALL.md states how to remove it.
+ensure_build_user() {
+    [ "$ALLOW_ROOT_BUILD" = yes ] && return 0
+    [ "$AWG_BUILD_USER" = "$AWG_BUILD_USER_DEFAULT" ] || return 0
+    id -u "$AWG_BUILD_USER" >/dev/null 2>&1 && return 0
+    log "Build account $AWG_BUILD_USER is absent — creating it (nologin shell)"
+    useradd -s /sbin/nologin "$AWG_BUILD_USER" \
+        || die "cannot create build account $AWG_BUILD_USER — create it first: useradd -s /sbin/nologin $AWG_BUILD_USER"
+    id -u "$AWG_BUILD_USER" >/dev/null 2>&1 \
+        || die "useradd accepted $AWG_BUILD_USER but the account is still unknown — refusing to continue"
+}
+
 # Resolve the account that compiles. Only two values are possible: the
 # configured builder, or root when --allow-root-build was passed explicitly.
 # No silent fallback: a missing account is an operator action item.
@@ -385,6 +415,7 @@ resolve_build_user() {
 # Print "trusted", or "untrusted: <path> owner <user> mode <mode>" for the first
 # path component that root must not trust. A component is trusted when it is
 # owned by the builder, or owned by root and not group/other writable (AWG-014).
+# One shipped layout is accepted despite its group-write bit: stock_src_parent().
 tree_trust() {
     local p owner mode perm gw ow
     # Resolve symlinks first: a link owned by root points at a target that is
@@ -404,8 +435,10 @@ tree_trust() {
             return 0
         fi
         if [ "$owner" = root ] && { [ "$gw" = w ] || [ "$ow" = w ]; }; then
-            echo "untrusted: $p owner $owner mode $mode (group/other writable)"
-            return 0
+            if ! stock_src_parent "$p" "$owner" "$mode"; then
+                echo "untrusted: $p owner $owner mode $mode (group/other writable)"
+                return 0
+            fi
         fi
         [ "$p" = / ] && break
         p=$(dirname "$p")
@@ -413,10 +446,63 @@ tree_trust() {
     echo "trusted"
 }
 
+# The one group-writable directory the trust check accepts: the directory the
+# release ships its source trees in, exactly as the install media creates it.
+# Stock OpenBSD 8.0 makes /usr/src `root:wsrc drwxrwxr-x`, and the check
+# AWG-014 exists to answer is "can an account root does not trust edit the tree
+# root is about to build from?" — which that layout answers through the *group*,
+# not the write bit: only root and members of `wsrc`, the source group the
+# release creates for exactly this, can write there. On the 2026-12-04 clean
+# guests this single directory was the whole first-install blocker (KI-13): the
+# installer had just signature-verified sys.tar.gz and then refused to extract
+# it where the release says to put it.
+#
+# The exception adds no side effect and no widening: nothing is chmod'ed, and
+# the directory is accepted only while it still matches the shipped triple —
+# path $AWG_SRC_PARENT after symlinks resolve, owner root, group wsrc, mode
+# exactly drwxrwxr-x. Any other owner, any other group, or any other-write bit
+# is rejected, and every other component of every path keeps the original rule.
+stock_src_parent() {   # stock_src_parent <path> <owner-as-seen> <mode-as-seen>
+    local p group
+    p=$(readlink -f "$1")
+    [ "$p" = "$AWG_SRC_PARENT" ] || return 1
+    [ "$2" = root ] || return 1
+    [ "$3" = drwxrwxr-x ] || return 1
+    group=$(stat -f '%Sg' "$p" 2>/dev/null) || return 1
+    [ "$group" = wsrc ]
+}
+
+# Say out loud when the stock source parent is what let a tree through, so the
+# operator and the log record which rule passed and that nothing was chmod'ed.
+note_stock_src_parent() {   # note_stock_src_parent <tree that was accepted>
+    local p owner mode
+    # This is a log line and nothing else, so no probe here may end the run.
+    # OpenBSD's `readlink -f` is realpath(3) (usr.bin/readlink/readlink.c
+    # rev 1.28), which fails when *any* component is missing — and the pending
+    # extraction path is exactly a path that does not exist yet, which is why
+    # check_pending_trust exists. Under `set -e` an unguarded call aborted the
+    # whole install right before the parent was created (KI-21). A path that
+    # cannot be resolved has nothing to note: say nothing and return 0.
+    p=$(readlink -f "$1" 2>/dev/null) || return 0
+    p="$p/"
+    case "$p" in
+        "$AWG_SRC_PARENT"/*) ;;
+        *) return 0 ;;
+    esac
+    [ -d "$AWG_SRC_PARENT" ] || return 0
+    owner=$(stat -f '%Su' "$AWG_SRC_PARENT" 2>/dev/null) || return 0
+    mode=$(stat -f '%Sp' "$AWG_SRC_PARENT" 2>/dev/null) || return 0
+    if stock_src_parent "$AWG_SRC_PARENT" "$owner" "$mode"; then
+        log "note: $AWG_SRC_PARENT accepted as the stock source parent (root:wsrc 0775) — nothing was chmod'ed"
+    fi
+    return 0
+}
+
 check_tree_trust() {
-    local verdict=$1
+    local verdict
     verdict=$(tree_trust "$1")
     [ "$verdict" = trusted ] || die "untrusted source tree: $verdict — $2"
+    note_stock_src_parent "$1"
 }
 
 # F3/F4: the extraction parent does not exist on a first install, so tree_trust
@@ -439,6 +525,7 @@ check_pending_trust() {   # check_pending_trust <path> <why>
     verdict=$(tree_trust_pending "$1")
     [ "$verdict" = trusted ] \
         || die "untrusted path $1: $verdict — $2 (use a directory owned by $AWG_BUILD_USER or by root and not group/other writable)"
+    note_stock_src_parent "$1"
 }
 
 # Hand the staged tree to the builder so config/make can write their objects.
@@ -468,16 +555,30 @@ builder_run() {   # builder_run <workdir> <command>
 
 # Every make in this script goes through builder_make, so the log names the
 # account that compiled and root only runs make with --allow-root-build.
+# An ENV:NAME=value argument is exported into the make environment inside the
+# builder's own child command instead of being passed as a make command-line
+# assignment: OpenBSD 8.0 make resolves its object directory at startup from
+# the MAKEOBJDIR environment variable (usr.bin/make/main.c
+# setup_CURDIR_OBJDIR: getenv("MAKEOBJDIR"), fallback ./obj), and a
+# command-line OBJDIR= assignment moves nothing (KI-02). The assignment rides
+# in the same sh -c string, so the unprivileged-UID guard below still covers
+# every make that runs through here.
 builder_make() {   # builder_make <workdir> [make args...]
-    local dir=$1 cmd
+    local dir=$1 cmd env a assign
     shift
-    for a in "$@"; do cmd="$cmd \"$a\""; done
+    for a in "$@"; do
+        case "$a" in
+            ENV:*)  assign=${a#ENV:}
+                    env="$env${env:+ }${assign%%=*}=\"${assign#*=}\"" ;;
+            *)      cmd="$cmd \"$a\"" ;;
+        esac
+    done
     resolve_build_user
     [ -n "$BUILD_USER" ] || die "build user not resolved before running make"
     [ "$BUILD_USER" != root ] || [ "$ALLOW_ROOT_BUILD" = yes ] \
         || die "build user resolved to root without --allow-root-build"
     log "building as $BUILD_USER"
-    builder_run "$dir" "make$cmd"
+    builder_run "$dir" "${env:+$env }make$cmd"
 }
 
 # Can the account that compiles write into <dir>? Asked as that account, so a
@@ -559,14 +660,43 @@ verify_release_file() {		# verify_release_file <filename>
 
 # ── 1. System packages ────────────────────────────────────────────────────────
 
+# `awg-quick` is a bash script, so bash is the one package this install depends
+# on. Two things the old shape got wrong, both fixed here:
+#   * `pkg_add bash` was the last word. A package run that exits 0 without
+#     delivering a usable interpreter (no package on the mirror, wrong arch,
+#     interrupted fetch) printed `Packages OK` and shipped a script that could
+#     never run, so the interpreter itself is verified afterwards.
+#   * in --tools-only this ran *after* the backup pair had been taken and the
+#     publish trap armed, so the abort landed inside the transaction. main()
+#     now calls it first, before any backup or publish, and a failure there is
+#     a clean stop with nothing to undo.
 install_packages() {
     step "System packages"
 
     if ! command -v bash >/dev/null 2>&1; then
-        log "Installing bash"; pkg_add bash
+        log "Installing bash"
+        pkg_add bash \
+            || die "pkg_add bash failed — awg-quick needs bash. Fix the package mirror, or install bash by hand, and rerun."
     fi
+    verify_bash
 
     log "Packages OK"
+}
+
+# "bash is on PATH" is not the check. Resolve the interpreter, then make it read
+# the script this install ships: a bash that is present but cannot parse
+# awg-quick is not an interpreter, and the operator must not discover that at
+# the first `awg-quick up`.
+verify_bash() {
+    local bashbin version
+    bashbin=$(command -v bash) \
+        || die "bash is not available — awg-quick cannot run without it (pkg_add bash)"
+    [ -x "$bashbin" ] || die "bash at $bashbin is not executable"
+    bash -n "$REPODIR/sbin/awg-quick" \
+        || die "bash at $bashbin cannot parse $REPODIR/sbin/awg-quick — awg-quick would not run"
+    version=$("$bashbin" -c 'printf %s "$BASH_VERSION"' 2>/dev/null)
+    [ -n "$version" ] || version="unknown"
+    log "Bash interpreter verified: $bashbin ($version)"
 }
 
 # ── 2. Kernel sources ─────────────────────────────────────────────────────────
@@ -1657,20 +1787,59 @@ recover_installed_record() {
 # manifest and restored by --rollback together with kernel + tool + header.
 install_awgctl() {
     step "awgctl — management tool (build)"
-    # R1 review: objects go to a per-run directory under $TMPDIR (bsd.prog.mk
-    # honours OBJDIR), so two workers building the same repo layout in two
-    # worktrees do not share one object directory.
+    # R1 review: objects go to a per-run directory under $TMPDIR, so two
+    # workers building the same repo layout in two worktrees do not share one
+    # object directory. KI-02: the directory is directed with MAKEOBJDIR in
+    # the environment — native make reads it once at startup
+    # (usr.bin/make/main.c setup_CURDIR_OBJDIR); a command-line OBJDIR=
+    # assignment is ignored and the binary lands in ./obj or the source
+    # directory instead, so the existence check below could never pass.
     AWGCTL_OBJDIR=$(mktemp -d "${TMPDIR:-/tmp}/awg-awgctl-obj.XXXXXX") \
         || die "cannot create the awgctl object directory"
-    hand_tree_to_builder "$REPODIR/sbin/awgctl"
+    # KI-14: compile from a stage the installer owns, not from the checkout.
+    # The checkout belongs to whoever cloned it and may sit where the build
+    # user may not go: a clone under /root (mode 0700 on stock OpenBSD) died
+    # with `make: getcwd: Permission denied` before anything was published.
+    # Copying the handful of files this build reads costs milliseconds, keeps
+    # the operator's tree untouched — no chown inside it, ever — and the cmp
+    # below shows the staged bytes were the checkout's bytes when they were
+    # copied. It runs before hand_tree_to_builder gives the stage to the
+    # builder, so it is copy fidelity, not a proof of what the compiler read
+    # (KI-14's note in docs/KNOWN-ISSUES.md keeps the same distinction).
+    # The layout mirrors the repo because the Makefile's include path is
+    # relative (-I${.CURDIR}/../../src, and awgctl.c includes <net/if_awg.h>).
+    AWGCTL_SRC=$(mktemp -d "${TMPDIR:-/tmp}/awg-awgctl-src.XXXXXX") \
+        || die "cannot create the awgctl source stage"
+    mkdir -p "$AWGCTL_SRC/sbin/awgctl" "$AWGCTL_SRC/src/net" \
+        || die "cannot populate the awgctl source stage"
+    for awgctl_file in Makefile awgctl.c awgctl.8; do
+        [ -f "$REPODIR/sbin/awgctl/$awgctl_file" ] \
+            || die "missing $REPODIR/sbin/awgctl/$awgctl_file"
+        cp -p "$REPODIR/sbin/awgctl/$awgctl_file" \
+            "$AWGCTL_SRC/sbin/awgctl/$awgctl_file" \
+            || die "cannot stage $awgctl_file for the awgctl build"
+        cmp -s "$REPODIR/sbin/awgctl/$awgctl_file" \
+            "$AWGCTL_SRC/sbin/awgctl/$awgctl_file" \
+            || die "staged $awgctl_file differs from $REPODIR/sbin/awgctl/$awgctl_file"
+    done
+    [ -f "$REPODIR/src/if_awg.h" ] || die "missing $REPODIR/src/if_awg.h"
+    cp -p "$REPODIR/src/if_awg.h" "$AWGCTL_SRC/src/net/if_awg.h" \
+        || die "cannot stage net/if_awg.h for the awgctl build"
+    cmp -s "$REPODIR/src/if_awg.h" "$AWGCTL_SRC/src/net/if_awg.h" \
+        || die "staged net/if_awg.h differs from $REPODIR/src/if_awg.h"
+    log "Staged awgctl sources for the build in $AWGCTL_SRC"
+    hand_tree_to_builder "$AWGCTL_SRC"
     hand_tree_to_builder "$AWGCTL_OBJDIR"
     log "Building awgctl (objects in $AWGCTL_OBJDIR)"
-    builder_make "$REPODIR/sbin/awgctl" "OBJDIR=$AWGCTL_OBJDIR" \
+    builder_make "$AWGCTL_SRC/sbin/awgctl" "ENV:MAKEOBJDIR=$AWGCTL_OBJDIR" \
         || die "awgctl build failed"
     [ -x "$AWGCTL_OBJDIR/awgctl" ] \
         || die "awgctl build produced no binary in $AWGCTL_OBJDIR"
     AWGCTL_ARTIFACT="$AWGCTL_OBJDIR/awgctl"
     log "awgctl built: $AWGCTL_ARTIFACT"
+    # The stage has served its purpose once the artifact exists; the object
+    # directory keeps the binary publish_pair installs.
+    rm -rf "$AWGCTL_SRC"
 }
 
 publish_awgctl() {
@@ -2608,7 +2777,13 @@ documented way out on a host that cannot meet that.
 
 Environment:
   AWG_BUILD_USER   Account that runs config/make (default: _awgbuild).
-                   Create it with:  useradd -s /sbin/nologin _awgbuild
+                   A normal install (--tools-only/--kernel-only/--build-only/
+                   --all) creates the default account when it is absent, with
+                   the same command the guide documents:
+                       useradd -s /sbin/nologin _awgbuild
+                   A custom name is never created: if it does not exist the
+                   run stops and says so. --check never creates an account,
+                   and --allow-root-build (recovery) compiles as root instead.
                    On stock 8.0 /usr/obj is build:wobj 0770, so that account
                    cannot create the object directory config(8) asks for. The
                    installer changes no mode: it adds the account to the group
@@ -2623,6 +2798,12 @@ Environment:
                    root or AWG_BUILD_USER and not group/other writable, /usr/src
                    may be a symlink (it is followed and checked), and a missing
                    parent is created before the signed archive is extracted.
+  AWG_SRC_PARENT   The directory the release ships its source trees in
+                   (default: /usr/src). Stock OpenBSD creates it as
+                   root:wsrc 0775; that one layout, matching owner, group and
+                   mode exactly, is the single group-writable directory the
+                   trust check accepts. Nothing is chmod'ed to make it fit,
+                   and any other group-writable component stays untrusted.
   IFCFG_SRC        ifconfig source directory (default: /usr/src/sbin/ifconfig).
   AWG_RELEASE_TAG  Release tag recorded in the backup manifest (default: git
                    describe of the repo, else "unknown")
@@ -2688,21 +2869,27 @@ acquire_lock
 : > "$LOGFILE"
 
 # resolve_build_user is only needed for build modes. --uninstall, --check,
-# --rollback, --rollback-kernel-only do not compile anything.
+# --rollback, --rollback-kernel-only do not compile anything. --check is also
+# excluded from ensure_build_user on purpose: a preflight reports, it does not
+# create accounts.
 case "$MODE" in
     tools|kernel|build|all)
+        ensure_build_user
         resolve_build_user
         ;;
 esac
 
 case "$MODE" in
     tools)
+        # Packages first: a missing Bash is a prerequisite, and a prerequisite
+        # discovered after the backup pair has been taken turns a clean stop
+        # into a rolled-back transaction.
+        install_packages
         prepare_durability_helper
         snapshot_precommit_manifest
         write_backup_pair
         PUBLISH_STARTED=yes
         trap 'publish_interrupted' HUP INT TERM
-        install_packages
         ifconfig_build
         publish_ifconfig
         publish_header

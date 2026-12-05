@@ -7,15 +7,38 @@
 # (R6-N5). AWG_XSTR bakes the header's AWG_KEY_LEN into the object, so the
 # artifact also names *which* header it read (32 = staged, 16 = legacy).
 #
-# R1 (harness isolation): bsd.prog.mk honours OBJDIR=..., and install.sh
-# builds awgctl with OBJDIR=<per-run mktemp dir> so two workers sharing one
-# repo layout never share one object directory. The shim has to put its
-# artifacts where the caller said they would land: with OBJDIR given, every
-# object *and* the program go into that directory; without it the
-# bsd.prog.mk default applies (objects in $PWD/obj, program in $PWD).
-# `-V .OBJDIR` answers the directory the artifacts actually went to, which is
-# exactly what install.sh resolves before it publishes a binary.
+# R1 (harness isolation): the shim must put its artifacts where the caller
+# said they would land, so two workers sharing one repo layout never share one
+# object directory. `-V .OBJDIR` answers the directory the artifacts actually
+# went to, which is exactly what install.sh resolves before it publishes a
+# binary.
+#
+# KI-02 (native staging contract): the awgctl build (cwd contains awgctl.c)
+# is modelled with *native* object placement, not the OBJDIR= argv the shim
+# once honoured blindly. OpenBSD 8.0 make resolves its object directory at
+# startup from the MAKEOBJDIR *environment* variable (usr.bin/make/main.c
+# setup_CURDIR_OBJDIR: getenv("MAKEOBJDIR"), fallback ./obj when it exists,
+# else the source directory); a command-line OBJDIR= assignment is an ordinary
+# make variable and moves nothing (native read-back 56-build.txt B1/B2). The
+# branch records the environment it saw so the suite can reject the argv form
+# and require the env form. All other scenarios (ifconfig probe, kernel
+# objects, the isolation suite's direct OBJDIR= invocations) keep the generic
+# placement below unchanged.
 printf 'make %s\n' "$*" >> "$CMDFILE"
+if [ -f "$PWD/awgctl.c" ]; then
+    printf 'make awgctl env MAKEOBJDIR=%s\n' "${MAKEOBJDIR-<unset>}" >> "$CMDFILE"
+    if [ -n "${MAKEOBJDIR:-}" ]; then
+        aobj="$MAKEOBJDIR"
+    elif [ -d "$PWD/obj" ]; then
+        aobj="$PWD/obj"
+    else
+        aobj="$PWD"
+    fi
+    mkdir -p "$aobj"
+    printf '#!/bin/sh\n' > "$aobj/awgctl"
+    /bin/chmod 755 "$aobj/awgctl"
+    exit 0
+fi
 obj="$PWD/obj"
 progdir="$PWD"
 inc=""

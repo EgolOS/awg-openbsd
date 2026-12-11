@@ -1,0 +1,25 @@
+# Sensitive configs (may contain private keys / PSK)
+*.conf
+
+# Kernel build artifacts
+*.orig
+*.debug
+*.o
+# R4-03: the pledge baseline is a source, not a build artifact. The *.orig
+# rule above would drop it from a fresh clone and generate-patch.sh would
+# then emit awg-openbsd.patch without the kern_pledge.c hunk (AWG-038).
+!src/kern_pledge.c.orig
+
+# Misc
+ktrace.out
+*.out
+
+# awgctl build output, anchored to exact paths so the source directory
+# sbin/awgctl/ stays stageable.
+/awgctl
+/sbin/awgctl/awgctl
+/sbin/awgctl/obj/
+/obj/
+
+# Go tool build output (make go-build)
+/build/

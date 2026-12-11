@@ -1,0 +1,595 @@
+// SPDX-License-Identifier: ISC
+
+package configgen
+
+import (
+	"fmt"
+	"net/netip"
+	"sort"
+	"strings"
+)
+
+// MTUInfo holds MTU derivation information.
+type MTUInfo struct {
+	Tunnel     int     `json:"tunnel"`
+	MaxMSS     int     `json:"max_mss"`
+	Derivation string  `json:"derivation"`
+	Explicit   bool    `json:"explicit"`
+	CostBytes  int     `json:"cost_bytes"`
+	Warning    *string `json:"warning"`
+}
+
+// Params holds all generation parameters.
+type Params struct {
+	Profile       string
+	Name          string
+	Iface         string
+	Port          int
+	Endpoint      string
+	PathMTU       int
+	DualStack     bool
+	Subnets       []netip.Prefix
+	DNS           []string
+	DNSLine       string
+	DNSNone       bool
+	AllowedIPs    []string
+	Keepalive     string
+	PSK           bool
+	TrailerBudget int
+	Excludes      []string
+	Allocator     *Allocator
+	Fields        map[string]string
+	Protocol      string
+	MTU           MTUInfo
+	Seeded        bool
+}
+
+// ParamsArgs holds the raw CLI arguments for building Params.
+type ParamsArgs struct {
+	Profile       string
+	Name          string
+	Interface     string
+	Port          int
+	Endpoint      string
+	PathMTU       int
+	DualStack     bool
+	Subnet        []string
+	DNS           []string
+	NoDNS         bool
+	AllowedIPs    []string
+	Keepalive     string
+	MTU           *int
+	TrailerBudget int
+	Exclude       []string
+	NoPSK         bool
+	Add           string
+	Drop          string
+	HPK           bool
+	NoHPK         bool
+	Seed          string
+	PeerName      string
+	PeerAddress   string
+	// Explicit field overrides
+	Jc                     *string
+	Jmin                   *string
+	Jmax                   *string
+	S1                     *string
+	S2                     *string
+	S3                     *string
+	S4                     *string
+	H1                     *string
+	H2                     *string
+	H3                     *string
+	H4                     *string
+	I1                     *string
+	I2                     *string
+	I3                     *string
+	I4                     *string
+	I5                     *string
+	ContentPaddingAddition *string
+	RekeyAfterTime         *string
+	RekeyTimeout           *string
+	RejectAfterTime        *string
+	KeepaliveTimeout       *string
+	MaxHandshakeAttempts   *string
+	RandomTrailers         *string
+	DisableCookies         *string
+}
+
+// NewParams creates Params from ParamsArgs.
+func NewParams(args *ParamsArgs) (*Params, error) {
+	p := &Params{
+		Profile:       args.Profile,
+		Name:          args.Name,
+		Iface:         args.Interface,
+		Port:          args.Port,
+		PathMTU:       args.PathMTU,
+		DualStack:     args.DualStack,
+		TrailerBudget: args.TrailerBudget,
+		Excludes:      args.Exclude,
+		PSK:           !args.NoPSK,
+		Fields:        make(map[string]string),
+		Seeded:        args.Seed != "",
+	}
+
+	if p.Profile == "" {
+		p.Profile = DEFAULT_PROFILE
+	}
+	if _, ok := PROFILES[p.Profile]; !ok {
+		return nil, refuse("unknown profile %q (choose: %s)", p.Profile, strings.Join(PROFILE_ORDER, ", "))
+	}
+
+	var err error
+	p.Endpoint, err = resolveEndpoint(args.Endpoint, p.Port)
+	if err != nil {
+		return nil, err
+	}
+
+	p.Subnets = make([]netip.Prefix, 0, len(args.Subnet))
+	for _, s := range args.Subnet {
+		prefix, err := parseSubnet(s)
+		if err != nil {
+			return nil, err
+		}
+		p.Subnets = append(p.Subnets, prefix)
+	}
+	if len(p.Subnets) == 0 {
+		defaultSubnet, _ := netip.ParsePrefix("10.8.0.0/24")
+		p.Subnets = []netip.Prefix{defaultSubnet}
+	}
+
+	if p.DualStack && !hasIPv6Subnet(p.Subnets) {
+		return nil, refuse("--dual-stack needs an IPv6 tunnel subnet: pass a second --subnet <v6-prefix> (a ULA such as fd00:dead:beef:1::/64 is the usual choice). Nothing is invented here -- an invented prefix would be a second routing decision the operator never made.")
+	}
+
+	requested := append([]string{}, args.DNS...)
+	if args.NoDNS {
+		requested = append(requested, DNS_NONE)
+	}
+	resolvers := make([]string, 0, len(requested))
+	for _, v := range requested {
+		if strings.ToLower(v) != DNS_NONE {
+			resolvers = append(resolvers, v)
+		}
+	}
+	p.DNSNone = len(resolvers) != len(requested)
+	if p.DNSNone && len(resolvers) > 0 {
+		return nil, refuse("--dns none cannot be combined with a resolver address (%s): a client file either names its resolver or omits the line", strings.Join(resolvers, ", "))
+	}
+	if p.DNSNone {
+		p.DNS = nil
+		p.DNSLine = ""
+	} else {
+		for _, value := range resolvers {
+			if _, err := netip.ParseAddr(value); err != nil {
+				return nil, refuse("--dns %s is not an IP address (use --dns none for a split profile that ships no client resolver)", pyRepr(value))
+			}
+		}
+		p.DNS = resolvers
+		if len(p.DNS) == 0 {
+			p.DNS = []string{DEFAULT_DNS}
+		}
+		// Repeat single resolver so the app picks it up
+		if len(p.DNS) == 1 {
+			p.DNSLine = p.DNS[0] + ", " + p.DNS[0]
+		} else {
+			p.DNSLine = strings.Join(p.DNS, ", ")
+		}
+	}
+
+	p.AllowedIPs = args.AllowedIPs
+	if len(p.AllowedIPs) == 0 {
+		if p.DualStack {
+			p.AllowedIPs = []string{"0.0.0.0/0", "::/0"}
+		} else {
+			p.AllowedIPs = []string{"0.0.0.0/0"}
+		}
+	}
+
+	if p.DNSNone {
+		outside := ipsOutside(p.AllowedIPs, p.Subnets)
+		if len(outside) > 0 {
+			var subnetStrs []string
+			for _, n := range p.Subnets {
+				subnetStrs = append(subnetStrs, n.String())
+			}
+			return nil, refuse("--dns none is only valid for a split profile: every AllowedIPs entry has to stay inside the tunnel subnet %s, but %s does not, so the client would have no resolver it can name", strings.Join(subnetStrs, ", "), strings.Join(outside, ", "))
+		}
+	}
+
+	p.Keepalive = args.Keepalive
+	if p.Keepalive == "" {
+		p.Keepalive = PROFILE_KEEPALIVE[p.Profile]
+	}
+
+	p.Allocator, err = NewAllocator(p.Subnets, p.Excludes)
+	if err != nil {
+		return nil, err
+	}
+
+	// AWG fields: profile defaults, then --add/--drop, then explicit flags
+	for _, field := range PROFILES[p.Profile] {
+		p.Fields[field] = PROFILE_DEFAULTS[p.Profile][field]
+	}
+	// HeaderProtectionKey has no literal default: BuildKeys generates it from the
+	// key source. Without this sentinel the empty profile default reached
+	// validate() as "": not a 44-character base64 key, which refused every 3.1
+	// profile. (Measured: --profile 3.1-core|3.1-full|max against the oracle.)
+	if v, ok := p.Fields["HeaderProtectionKey"]; ok && v == "" {
+		p.Fields["HeaderProtectionKey"] = "<generated>"
+	}
+	for _, field := range splitList(args.Add) {
+		value, err := p.defaultFor(field)
+		if err != nil {
+			return nil, err
+		}
+		p.Fields[field] = value
+	}
+	for _, field := range splitList(args.Drop) {
+		delete(p.Fields, field)
+	}
+
+	explicitFields := []string{
+		"Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
+		"H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5",
+		"ContentPaddingAddition", "RekeyAfterTime", "RekeyTimeout",
+		"RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts",
+		"RandomTrailers", "DisableCookies",
+	}
+	explicitValues := map[string]*string{
+		"Jc":                     args.Jc,
+		"Jmin":                   args.Jmin,
+		"Jmax":                   args.Jmax,
+		"S1":                     args.S1,
+		"S2":                     args.S2,
+		"S3":                     args.S3,
+		"S4":                     args.S4,
+		"H1":                     args.H1,
+		"H2":                     args.H2,
+		"H3":                     args.H3,
+		"H4":                     args.H4,
+		"I1":                     args.I1,
+		"I2":                     args.I2,
+		"I3":                     args.I3,
+		"I4":                     args.I4,
+		"I5":                     args.I5,
+		"ContentPaddingAddition": args.ContentPaddingAddition,
+		"RekeyAfterTime":         args.RekeyAfterTime,
+		"RekeyTimeout":           args.RekeyTimeout,
+		"RejectAfterTime":        args.RejectAfterTime,
+		"KeepaliveTimeout":       args.KeepaliveTimeout,
+		"MaxHandshakeAttempts":   args.MaxHandshakeAttempts,
+		"RandomTrailers":         args.RandomTrailers,
+		"DisableCookies":         args.DisableCookies,
+	}
+	for _, field := range explicitFields {
+		if explicitValues[field] != nil {
+			p.Fields[field] = *explicitValues[field]
+		}
+	}
+
+	if args.HPK && !containsKey(p.Fields, "HeaderProtectionKey") {
+		p.Fields["HeaderProtectionKey"] = "<generated>"
+	}
+	if args.NoHPK {
+		delete(p.Fields, "HeaderProtectionKey")
+	}
+
+	// Protocol first: validate() refuses a 3.1 field under a legacy protocol, so
+	// resolving the protocol after validation rejected every 3.1 profile (S3/S4,
+	// H1-H4 ranges, HeaderProtectionKey) with "the pre-3.1 field set" — measured
+	// against the Python oracle, which emits these profiles fine.
+	p.Protocol = "legacy"
+	if p.Profile != "minimal" && p.Profile != "legacy" {
+		p.Protocol = "3.1"
+	}
+
+	if err := p.validate(); err != nil {
+		return nil, err
+	}
+
+	mtu, err := p.deriveMTU(args.MTU)
+	if err != nil {
+		return nil, err
+	}
+	p.MTU = mtu
+
+	return p, nil
+}
+
+func hasIPv6Subnet(subnets []netip.Prefix) bool {
+	for _, n := range subnets {
+		if n.Addr().Is6() {
+			return true
+		}
+	}
+	return false
+}
+
+func containsKey(m map[string]string, key string) bool {
+	_, ok := m[key]
+	return ok
+}
+
+func (p *Params) defaultFor(field string) (string, error) {
+	spec, ok := FIELD_BY_NAME[strings.ToLower(field)]
+	if !ok {
+		return "", refuse("--add: unknown field %s", pyRepr(field))
+	}
+	name := spec.Name
+	if v, ok := PROFILE_DEFAULTS["max"][name]; ok {
+		return v, nil
+	}
+	if name == "PersistentKeepalive" {
+		return PROFILE_KEEPALIVE[p.Profile], nil
+	}
+	return "", refuse("--add %s has no built-in value; set it explicitly with --%s VALUE",
+		name, strings.ToLower(name))
+}
+
+func (p *Params) is31() bool {
+	return p.Protocol == "3.1"
+}
+
+func (p *Params) version() string {
+	return p.Protocol
+}
+
+func (p *Params) validate() error {
+	var errors []string
+
+	// The oracle iterates sorted(self.fields.items()); a Go map would report
+	// the same problems in a different order on every run.
+	ordered := make([]string, 0, len(p.Fields))
+	for field := range p.Fields {
+		ordered = append(ordered, field)
+	}
+	sort.Strings(ordered)
+
+	for _, field := range ordered {
+		value := p.Fields[field]
+		spec, ok := FIELD_BY_NAME[strings.ToLower(field)]
+		if !ok {
+			errors = append(errors, field+": unknown field")
+			continue
+		}
+		name, _, kind, maximum, _ := spec.Name, spec.Section, spec.Kind, spec.Maximum, spec.AppAware
+		switch kind {
+		case KindUint:
+			if err := uintError(name, value, maximum); err != "" {
+				errors = append(errors, err)
+			}
+		case KindRange:
+			if _, _, err := parseRange(value, maximum, name); err != nil {
+				errors = append(errors, err.Error())
+			}
+		case KindBool:
+			if strings.ToLower(value) != "on" && strings.ToLower(value) != "off" {
+				errors = append(errors, fmt.Sprintf("%s: %s must be on or off", field, pyRepr(value)))
+			}
+		case KindISpec:
+			if value != "<generated>" {
+				if err := checkISpec(value, name); err != nil {
+					errors = append(errors, err.Error())
+				}
+			}
+		case KindKey:
+			if value != "<generated>" {
+				if _, err := checkKey(value, name); err != nil {
+					errors = append(errors, err.Error())
+				}
+			}
+		}
+	}
+
+	// ISPEC warnings
+	for _, field := range []string{"I1", "I2", "I3", "I4", "I5"} {
+		if v, ok := p.Fields[field]; ok && v != "<generated>" {
+			errors = append(errors, ispecWarnings(field, v)...)
+		}
+	}
+
+	// Required fields
+	for _, required := range FIELDS_REQUIRED {
+		if _, ok := p.Fields[required]; !ok {
+			errors = append(errors, fmt.Sprintf("%s is required whenever AWG parameters are set", required))
+		}
+	}
+
+	// 3.1-only fields in legacy profile, in the oracle's sorted order
+	extras := make([]string, 0, len(FIELDS_31))
+	for _, field := range FIELDS_31 {
+		if _, ok := p.Fields[field]; ok {
+			extras = append(extras, field)
+		}
+	}
+	sort.Strings(extras)
+	for _, field := range extras {
+		if !p.is31() {
+			errors = append(errors, fmt.Sprintf("%s is a 3.1 field and the %s profile is the pre-3.1 field set; choose --profile 3.1-core or 3.1-full instead", field, p.Profile))
+		}
+	}
+
+	// PersistentKeepalive range
+	if _, _, err := parseRange(p.Keepalive, 43200, "PersistentKeepalive"); err != nil {
+		errors = append(errors, err.Error())
+	}
+
+	// H ranges: in legacy must be single values; in 3.1 must not overlap
+	ranges := make(map[string][2]int)
+	for _, h := range []string{"H1", "H2", "H3", "H4"} {
+		if v, ok := p.Fields[h]; ok {
+			lo, hi, err := parseRange(v, 4294967295, h)
+			if err != nil {
+				// The oracle raises here rather than collecting, so the
+				// message that stops validation is the whole report.
+				return err
+			}
+			ranges[h] = [2]int{lo, hi}
+		}
+	}
+	if !p.is31() {
+		for _, h := range []string{"H1", "H2", "H3", "H4"} {
+			r := ranges[h]
+			if r[0] != r[1] {
+				errors = append(errors, fmt.Sprintf("%s: the legacy protocol takes single values, not the range %s", h, p.Fields[h]))
+			}
+		}
+	} else {
+		names := make([]string, 0, len(ranges))
+		for n := range ranges {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for i := range names {
+			for j := i + 1; j < len(names); j++ {
+				a, b := ranges[names[i]], ranges[names[j]]
+				if a[0] <= b[1] && b[0] <= a[1] {
+					errors = append(errors, fmt.Sprintf("%s and %s ranges overlap; packets could not be told apart", names[i], names[j]))
+				}
+			}
+		}
+	}
+
+	// Jc/Jmin/Jmax consistency. The oracle decides on int(Jc), so "000" is zero
+	// and skips the rule; comparing the string read "000" as non-zero and
+	// refused a pair the oracle accepts (F4, measured: --Jc 000 --Jmin 0).
+	if v, ok := p.Fields["Jc"]; ok && atoi(v) != 0 {
+		jmin := atoi(p.Fields["Jmin"])
+		jmax := atoi(p.Fields["Jmax"])
+		if jmin == 0 || jmin > jmax {
+			errors = append(errors, "Jmin must be non-zero and <= Jmax while Jc is non-zero")
+		}
+	}
+
+	// HeaderProtectionKey requires S1-S4 >= 12 — over all four, present or not.
+	// The oracle reads int(self.fields.get(s, 0)) for every S field, so a
+	// dropped S is a missing nonce and must refuse; checking only the fields
+	// that exist wrote a server config carrying HeaderProtectionKey with no S3
+	// line, which the oracle refuses (B2, measured with --drop S3).
+	if _, ok := p.Fields["HeaderProtectionKey"]; ok {
+		for _, s := range []string{"S1", "S2", "S3", "S4"} {
+			if atoi(p.Fields[s]) < 12 {
+				errors = append(errors, fmt.Sprintf("HeaderProtectionKey needs %s >= 12 (the nonce is taken from it)", s))
+			}
+		}
+	}
+
+	// RejectAfterTime > KeepaliveTimeout + RekeyTimeout. The oracle defaults an
+	// absent timeout (fields.get("KeepaliveTimeout", "5"), ...("RekeyTimeout",
+	// "3")); reading a missing field as "" made the margin 0 and accepted a run
+	// the oracle refuses (B3, measured with --drop KeepaliveTimeout).
+	if v, ok := p.Fields["RejectAfterTime"]; ok {
+		rejectLo, _, _ := parseRange(v, 65535, "RejectAfterTime")
+		keepaliveLo, _, _ := parseRange(fieldOr(p.Fields, "KeepaliveTimeout", "5"), 65535, "KeepaliveTimeout")
+		rekeyLo, _, _ := parseRange(fieldOr(p.Fields, "RekeyTimeout", "3"), 65535, "RekeyTimeout")
+		margin := keepaliveLo + rekeyLo
+		if rejectLo <= margin {
+			errors = append(errors, fmt.Sprintf("RejectAfterTime low bound (%d) must exceed KeepaliveTimeout+RekeyTimeout (%d)", rejectLo, margin))
+		}
+	}
+
+	// H1-H4 pairwise different (for single values)
+	headers := make([]string, 0, 4)
+	for _, h := range []string{"H1", "H2", "H3", "H4"} {
+		if v, ok := p.Fields[h]; ok {
+			headers = append(headers, v)
+		}
+	}
+	singles := make([]string, 0, len(headers))
+	for _, h := range headers {
+		if !strings.Contains(h, "-") {
+			singles = append(singles, h)
+		}
+	}
+	if len(singles) == len(headers) {
+		seen := make(map[string]bool)
+		for _, h := range singles {
+			if seen[h] {
+				errors = append(errors, "H1-H4 must be pairwise different or packets cannot be told apart")
+				break
+			}
+			seen[h] = true
+		}
+	}
+
+	if len(errors) > 0 {
+		return refuse("%s", strings.Join(errors, "; "))
+	}
+	return nil
+}
+
+func (p *Params) deriveMTU(explicit *int) (MTUInfo, error) {
+	_, s4Hi, _ := parseRange(p.Fields["S4"], 1280, "S4")
+	_, cpaHi, _ := parseRange(p.Fields["ContentPaddingAddition"], 65535, "ContentPaddingAddition")
+	trailers := 0
+	if p.Fields["RandomTrailers"] == "on" {
+		trailers = p.TrailerBudget
+	}
+	derived := p.PathMTU - WG_WIRE_OVERHEAD - s4Hi - cpaHi - trailers
+	derivation := fmt.Sprintf("path %d - wire framing %d - S4 %d - padding max %d - random trailers %d = %d", p.PathMTU, WG_WIRE_OVERHEAD, s4Hi, cpaHi, trailers, derived)
+
+	if explicit != nil {
+		if *explicit < 576 {
+			return MTUInfo{}, refuse("MTU must be 576..9000")
+		}
+		return MTUInfo{
+			Tunnel:     *explicit,
+			MaxMSS:     *explicit - 40,
+			Derivation: fmt.Sprintf("explicit --mtu %d (derived suggestion: %s)", *explicit, derivation),
+			Explicit:   true,
+			CostBytes:  s4Hi + cpaHi + trailers,
+			Warning:    nil,
+		}, nil
+	}
+	if derived < 576 {
+		return MTUInfo{}, refuse("derived MTU %d is below 576; lower S4/padding or raise --path-mtu", derived)
+	}
+	var warning *string
+	if derived < 1200 {
+		w := fmt.Sprintf("tunnel MTU %d is below 1200: this padding set costs %d bytes of MTU (S4 %d + content padding upper bound %d + trailer budget %d). A narrower --ContentPaddingAddition or a smaller --trailer-budget buys it back; --mtu overrides the derivation.", derived, s4Hi+cpaHi+trailers, s4Hi, cpaHi, trailers)
+		warning = &w
+	}
+	return MTUInfo{
+		Tunnel:     derived,
+		MaxMSS:     derived - 40,
+		Derivation: derivation,
+		Explicit:   false,
+		CostBytes:  s4Hi + cpaHi + trailers,
+		Warning:    warning,
+	}, nil
+}
+
+func (p *Params) interfaceLines() []string {
+	order := []string{
+		"Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
+		"H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5",
+		"HeaderProtectionKey", "ContentPaddingAddition",
+		"RekeyAfterTime", "RekeyTimeout", "RejectAfterTime", "KeepaliveTimeout",
+		"MaxHandshakeAttempts", "RandomTrailers", "DisableCookies",
+	}
+	var lines []string
+	for _, field := range order {
+		if v, ok := p.Fields[field]; ok {
+			lines = append(lines, fmt.Sprintf("%s = %s", field, v))
+		}
+	}
+	return lines
+}
+
+func (p *Params) fieldNames() []string {
+	names := make([]string, 0, len(p.Fields))
+	for k := range p.Fields {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (p *Params) allowedIPsFor(peer map[string]string) []string {
+	ips := []string{peer["allowed_ip"]}
+	if v, ok := peer["allowed_ip6"]; ok {
+		ips = append(ips, v)
+	}
+	return ips
+}

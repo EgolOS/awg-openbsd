@@ -1,0 +1,114 @@
+# AmneziaWG for OpenBSD
+
+Run an AmneziaWG VPN on **OpenBSD 8.0 amd64**. This project adds the native
+`awg(4)` driver alongside OpenBSD's WireGuard driver. It supports legacy and
+AmneziaWG 3.1 profiles and includes tools to generate matching server and client
+configs and bring tunnels up with `awg-quick`.
+
+## Installation
+
+Use a VM or a host you can recover. Installation replaces the kernel and
+`ifconfig`; take the console and backup steps in
+[the installation guide](docs/INSTALL.md) before starting.
+
+Check these first — every one of them has stopped an install:
+
+| Prerequisite | Why | Check |
+|---|---|---|
+| Console, serial, or `vmctl console` access | a kernel you cannot get back to is a reinstall | provider console, or `vmctl console <vm>` |
+| A normal account with working `doas` | the installer runs as root and compiles as an unprivileged account it creates | `doas id` prints `uid=0(root)` |
+| `git` — not part of the OpenBSD base system | to fetch the tree | `doas pkg_add git` |
+| The three tools built into `build/` (`make go-build`) | `install.sh` installs the Go binaries, and the target has no Go toolchain to build them with | `ls build/awg-quick build/awg-setup build/awg-config-gen` |
+| ~2.2 GB free on the filesystem holding `/usr`, plus the same order on the object filesystem | kernel objects (~700 MB–1 GB) and the KARL relink set (~677 MB), with the previous set kept until the next generation commits | `df -h /usr /usr/obj` |
+| Outbound HTTPS to `cdn.openbsd.org` | the kernel and `ifconfig` sources are fetched and signature-verified from the release | `ftp -o /dev/null -V https://cdn.openbsd.org/pub/OpenBSD/8.0/SHA256.sig` |
+
+## Install
+
+The pinned archives are on the [releases page](https://github.com/EgolOS/awg-openbsd/releases);
+the examples below clone the current tree. `MANIFEST.sha256` in the checkout or
+in an archive verifies every file it carries.
+
+The three tools are Go binaries from this tree forward: **the build host needs a
+Go toolchain, the target needs neither Go nor Python.** `make go-build`
+cross-builds them for openbsd/amd64, `install.sh` installs them at `0755
+root:wheel`, and a run that finds `build/` empty refuses before it changes
+anything, naming `make go-build`.
+
+```sh
+doas pkg_add git
+git clone https://github.com/EgolOS/awg-openbsd.git
+cd awg-openbsd
+sha256 -C MANIFEST.sha256 | grep -c ': OK$'
+make go-build                                 # builds the three tools
+doas sh install.sh --check    # preflight; installs nothing
+doas sh install.sh --all      # the transaction; ends with REBOOT REQUIRED
+```
+
+The installer does not reboot. It backs up `/bsd` and `/sbin/ifconfig` as a
+pair, publishes one generation, and waits. Read
+[the installation guide](docs/INSTALL.md) for what each step prints, the
+console and backup prerequisites, and the recovery path.
+
+Leaving out `--pf` leaves your PF configuration untouched; `--pf` opts in to
+firewall edits.
+
+## Start here
+
+1. **[Install and bring up your first tunnel](docs/INSTALL.md).** Use a VM or a
+   host you can recover; installation replaces the kernel and `ifconfig`.
+2. **[Generate a server and client config](docs/AWG-CONFIG-GEN.md).** Load the
+   profiles with `awg-quick up`, inspect them with `awgctl show`.
+3. **[Troubleshoot or recover](docs/INSTALL.md#9-recovery-previous-generation-stock-baseline-boot-media).**
+   If install or the pre-reboot checks fail, stop before rebooting.
+
+## What has been verified
+
+- **The installer transaction.** `install.sh --check` → `--all` → reboot →
+  `--uninstall` on a real host, from a shipped archive, with the rollback pair
+  present throughout.
+- **The tunnel pair.** A two-VM OpenBSD↔OpenBSD lab carried a legacy 2.0
+  handshake and a 3.1 tunnel with `S3`/`S4`, dual-stack ICMP and 4 MiB in each
+  direction with matching byte counts and `sha256`.
+- **The driver and tools against their tests.** The development tree carries the
+  test suites, the lab and the round reports; a release is exported here only
+  after those gates pass.
+
+## What is not verified
+
+Not measured is not a pass. No soak or leak test, no client matrix beyond the
+two-VM pair, no platform other than OpenBSD 8.0 amd64, no IPv6-only operation,
+no throughput measurement, and `--rollback` has not been run on a real host from
+a shipped archive. The rewritten `awg-quick` has been exercised for one
+control-plane cycle on one host — no handshake, no traffic, no second host.
+
+The complete list, with what would close each item, is
+[`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md). **This is not production
+approval.**
+
+## Repository scope
+
+This repository carries the driver sources, the installer, the tools that ship
+and the operator documentation — what is needed to build, install and run
+`awg(4)`. The test suites, the disposable-lab automation, the round reports and
+the engineering evidence live in a private development repository; releases are
+exported from it.
+
+Kernel panics, memory-safety bugs and anything reachable from the network
+without authentication go through the private advisory in
+[`SECURITY.md`](SECURITY.md), not the public tracker.
+
+```sh
+make go-build       # cross-build the three tools into build/
+make install        # sh install.sh --all
+make manifest       # release metadata for a built kernel
+```
+
+## Documentation
+
+**[Browse the documentation](docs/README.md)** for VPS setup, configuration,
+upgrades, recovery and architecture. [Known issues](docs/KNOWN-ISSUES.md) ·
+[Releases](https://github.com/EgolOS/awg-openbsd/releases).
+
+This repository is a maintained fork of
+[TrueBad0ur/awg-openbsd-kernel](https://github.com/TrueBad0ur/awg-openbsd-kernel).
+See [LICENSE](LICENSE) for licensing terms.

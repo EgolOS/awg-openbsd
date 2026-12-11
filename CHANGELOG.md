@@ -1,0 +1,304 @@
+# Changelog
+
+Notable changes to `awg(4)` and its tooling. Format follows
+[Keep a Changelog](https://keepachangelog.com/); the project does not use
+semantic versioning in a strict sense — a tag marks a tree that was built and
+tested as a unit.
+
+Findings are numbered (`AWG-0xx`) and tracked with state and regression test in
+[`docs/SECURITY-AUDIT.md`](docs/SECURITY-AUDIT.md).
+
+## [v0.6.0] — 2026-12-10
+
+The three commands the target host runs — `awg-quick`, `awg-config-gen` and
+`awg-setup` — are Go programs now, and `install.sh` installs those binaries. An
+OpenBSD 8.0 host needs no Python to bring a tunnel up: the tools call no
+interpreter, import no module and ship no `__pycache__`. The Python sources stay
+in the tree as the parity oracle, not as the shipped path.
+
+- **The port is measured against the oracle, not asserted.** `tests/parity/`
+  runs the Go binary and the Python original side by side on 23 recorded cases
+  (stdout, stderr, exit code and the argv the `ifconfig`/`route`/`sysctl` stand-ins
+  saw, with one allowed normalisation: a trailing ` (go)` on the version banner),
+  and `tests/parity/plan-cases/` does the same for six interface-detection
+  plans. `internal/configgen/testdata/oracle-golden.json` replays 74 generator
+  invocations field by field; the golden is produced by running the oracle, and
+  regenerating it reproduces the file byte for byte.
+- **`make check` runs `check-go`** (gofmt, vet, test). It prints
+  `go: no toolchain (go not found) — skipping go-fmt and go-test` and exits 0
+  where Go is absent, so `install.sh` stays usable on a target host; CI's
+  `ubuntu-latest` ships Go, so the gate is real there. `go-build` and `go-repro`
+  stay outside `make check`: they produce artefacts rather than judge the tree.
+- **`install.sh` refuses a build it cannot run.** It dies naming the missing
+  binaries when `build/` is empty, checks each binary is executable, and runs
+  `--help` on the host that will run it — `--help` because it is the one probe all
+  three commands accept, exit 0, with no TTY and no host access. `awg-setup` has
+  no `--version`: the oracle has none either and exits 2 on it, and the port keeps
+  that surface rather than inventing one.
+- **The release archive cannot carry a binary that will not execute.**
+  `tools/create-release-archive.sh` runs `file` on every staged tool and rejects a
+  non-OpenBSD ELF, so a Linux build fails the archive instead of the operator's
+  first `awg-quick up` — the pin comparison alone could not see this, because the
+  manifest it checks against is generated from the same files.
+- **`tools/publish-scan.py` knows about CGNAT.** Tailscale lives in
+  `100.64.0.0/10`, which the RFC1918 rule never matched; a lab host reached over a
+  tailnet was therefore outside the scan.
+- **Parity fixtures are synthesised, never captured.** The six plan cases carry
+  documentation ranges and invented MACs; a real capture is not pasted into the
+  tree, and `docs/TESTING.md` states the rule with the reason.
+- **`tools/check-citations.py` resolves a cited commit only when it is reachable
+  from `HEAD`.** It used to accept any object present in the checkout, so a report
+  citing a `go/*` branch passed on the machine that still had the branch and
+  failed in CI and in every fresh clone. The registry in
+  `docs/EXTERNAL-REFS.md` carries the commits whose branches were never published.
+
+## [v0.5.1] — 2026-12-09
+
+Documentation only: `install.sh`, `sbin/`, `src/`, `tools/` and the `Makefile`
+are the `v0.5.0` bytes, and no measurement or caveat moves.
+
+- **The front page describes this release instead of the previous one.** The
+  `v0.5.0` tree said `install.sh --all` could not work (its own notes measure
+  it returning 0), sent the reader to the `awg-maint/first-install` branch —
+  deleted before publication — and pinned `7910662f` as the last commit touching
+  `install.sh`, which it was not.
+- **`docs/INSTALL.md`** is pinned to `v0.5.1`, states what this release
+  measured and what it did not, and no longer routes §3.3 to a branch.
+- **`docs/KNOWN-ISSUES.md`** drops the three-revision table to two and the
+  wording "repaired in the candidate", because the repairs are in the tagged
+  tree.
+- **`make update-manifest` refuses to write** when a file on disk is untracked:
+  it would have described a tree that omits a document the next commit adds,
+  and the row count did not say so.
+
+## [v0.5.0] — 2026-12-08
+
+- **F-P3-3** — `sbin/awg-setup` detects the endpoint and the egress device when
+  the operator presses Enter at either prompt (the egress interface's single
+  globally routable IPv4 address, and the single interface the IPv4 default
+  route leaves through), prints both values with their provenance, makes no
+  network call, runs no new command, adds no flag, argument, exit code or state
+  key, and leaves every accepted refusal at its old bytes and exit code.
+- **F-P3-2** — an absent wizard state tree is answered as a first-device host by
+  a decided contract, now pinned by tests rather than inferred from the stock
+  shape.
+- **F-P3-5** — the endpoint/egress prompt order on a stock host is decided and
+  documented: the prompts stay, because a typed value must be validated before
+  any probe and classification cannot precede the prompts without dropping that
+  property.
+- **KI-25** — narrowed to the NAT case and measured natively: a private or CGNAT
+  egress refuses with exit 2 and names `--endpoint`; a public control address in
+  the same boot is detected and declined with `n` (exit 1), nothing is written,
+  and the codes match the unit contract.
+- **KI-26, KI-27** — KI-26 records the prompt order; KI-27 records that a
+  `!awg-quick up` line in a `hostname.if` file brings the tunnel up on the next
+  free interface (`awg1` for `hostname.awg0`) because `awg-quick` never adopts
+  an unmarked interface, that an existing `hostname.if` file also defeats an
+  `/etc/rc.local` line for that interface, and which forms do work
+  (`docs/INSTALL.md` §7.4).
+- **Publish scan** — the ten fixture false positives are pinned by the sha1 of
+  the exact matched text instead of by a blanket marker, so the detection rule
+  is unchanged and a same-rule match of any other shape is still reported.
+- **Licence and provenance** — `LICENSE` names the fork's own copyright ahead of
+  the upstream lines, and `PROVENANCE.md` records, file and line by file and
+  line, what the tree descends from and which upstream files the patch adds or
+  modifies.
+- **`awg-quick` rewritten, and one licence for the tree** — `sbin/awg-quick` is
+  now an independent Python 3 program written from
+  [`docs/AWG-QUICK-SPEC.md`](docs/AWG-QUICK-SPEC.md) and licensed ISC; the bash
+  tool it replaces was a GPL-2.0 derivative of `amneziawg-tools`' `wg-quick`
+  and shipped up to v0.4.0. The command line is unchanged apart from `help`
+  (an unknown subcommand now, exit 1); the config grammar is
+  stricter (unknown keys, duplicate scalars, empty values and wrong-section keys
+  are now refusals) and behaviour is not preserved unchanged; the full list is in
+  [the release notes](https://github.com/EgolOS/awg-openbsd/releases/tag/v0.5.0).
+  Differences that can break an existing deployment: `DNS` search domains are
+  refused (exit 3) instead of becoming `search` lines; an IPv6 `AllowedIPs`
+  entry without an IPv6 `Address` is a refusal and `AWG_ALLOW_IPV6_BYPASS` no
+  longer exists; a missing endpoint gateway is a refusal (5) instead of a
+  blackhole route plus continue; an unmarked existing `awgN` is never adopted
+  (a `!awg-quick` line in `hostname.if` therefore lands on `awg1`); `PreUp`
+  runs before the interface exists; and with no `MTU` the value is derived from
+  the first peer's underlay (floor 1280) rather than the maximum across peers.
+  Cosmetic or low-risk: the `[#]` trace prints step descriptions instead of
+  the argv; the DNS backup name is `.awg-quick-backup.` (not the retired
+  `.wg-quick-backup.`); the marker is `awg-quick:` with the legacy `wg-quick:`
+  honoured for `down`/`show`; the monitor prints no backgrounding line; and
+  failure classes return distinct exit codes 1–7. The private key already
+  travelled on `stdin` in rc2 and still does.
+  `LICENSES/GPL-2.0.txt` no longer ships because no GPL code does, and
+  `docs/LICENSING.md` states the single ISC licence that covers every file.
+- **Release pin index** — `docs/RELEASE-PINS.md` indexes the pinned artifacts
+  one row per tag; a published row is never rewritten.
+- **Security reporting** — the dead maintainer mail address is gone from
+  `SECURITY.md`; the private security advisory is the only security channel.
+- **KI-01, KI-02, KI-03** — `install.sh --all` completes on OpenBSD 8.0: the
+  compiler, object-directory and tracked-build-artifact defects that stopped
+  `--all` at `v0.4.0` are repaired, and the whole privileged lifecycle is
+  measured from the `v0.5.0-rc2` archive `d1318148…`, the archive the
+  acceptance pins in `docs/RELEASE-NOTES-v0.5.0.md` name.
+
+Native AmneziaWG for OpenBSD 8.0 amd64 — `awg(4)` kernel driver plus the
+patched `ifconfig(8)`, `awgctl` and `awg-quick` — shipped as an experimental
+release, not a production release. Verified on a two-VM
+OpenBSD↔OpenBSD pair (kernel `AWG.MP#11`): legacy 2.0 handshake, dual-stack
+ICMP and a 4 MiB bulk transfer with matching receiver byte count and sha256;
+3.1 with `S3`/`S4` and a shared header-protection key, dual stack, 4 MiB in
+each direction; recovery after a failed `up` puts the interface back to the
+pre-run snapshot of the address list, the MTU and the link up/down flag
+(`tools/tests/test_awgctl_r9_restore.py`). The evidence set (conformance
+ledger and run logs) ships separately on branch `test/network-matrix`
+(commit `25dc854`, the corrected ledger head); `make check` passes on the Fedora (Linux) host.
+Not verified: soak and leak measurement (R4-12), atomic peer-list
+replacement (R4-05), client interoperability (`amneziawg-go`, Android,
+Windows, Linux module), native suite portability (the OpenBSD laptop
+`make check-tests` run did not complete), live `awgctl` ioctl behaviour beyond
+the host fixtures, and a 1-vCPU performance baseline; the conformance ledger
+marks 7 of its 10 feature rows VERIFIED, the rest NOT RUN. Full notes:
+[docs/RELEASE-NOTES-v0.5.0.md](https://github.com/EgolOS/awg-openbsd/releases/tag/v0.5.0).
+
+### Security
+
+- `AWG-007` (cookie-less handshake flood): an interface with `DisableCookies`
+  set now admits at most `AWG_HS_ADMIT_RATE` handshake datagrams per second
+  (burst `AWG_HS_ADMIT_BURST`) before the X25519, counting the rest as input
+  errors. Wire format unchanged; interfaces with cookies enabled are untouched.
+  Rationale and measurements are in `docs/SECURITY-AUDIT.md` (AWG-007).
+
+### Fixed
+
+- `sbin/awg-setup` no longer offers, allocates or publishes a device on a host
+  the installer reports as stock. After `install.sh --rollback` the managed
+  state (`/var/db/awg-setup/first-device`) deliberately survives, and the add
+  path used to trust it: the wizard answered exit 2 for an `--endpoint`/
+  `--device` invocation and offered a device with no arguments, for a tunnel
+  that host cannot serve. The add path now runs the same read-only installer
+  classification as the no-state flow before anything is offered, answers
+  exit 3 with the classification line(s) plus one line naming the state tree,
+  and leaves the tree untouched — no prompt, lock, allocation or generator
+  call (`tools/tests/test_awg_setup.py`, `StaleStateContract`). Installed and
+  staged-pair hosts still add a device, and Phase 1 output for a host with no
+  state is byte-identical.
+- `sbin/awg-setup` reports the authenticated stock baseline again when KARL
+  relinked the restored stock kernel at boot. After `install.sh --rollback` the
+  next boot's `/usr/libexec/reorder_kernel` rewrites `/bsd` and
+  `/var/db/kernel.SHA256`, so the live kernel matches the integrity DB while the
+  manifest still names the artifact the installer restored; the planner used to
+  refuse that shape as inconsistent state (exit 5). It now classifies it as
+  stock (exit 3) only when the manifest records the authenticated stock pair
+  with no AmneziaWG member, the on-disk image's own version record is stock,
+  `/usr/include/net/if_awg.h` is absent and the live `/bsd` still equals the
+  integrity DB entry. Every other shape keeps its exact refusal
+  (`tools/tests/test_awg_setup.py`, `StockRelinkContract`).
+- `install.sh --rollback` names the relink backup it cannot use: an empty
+  `relink_backup_path` now prints `… but the manifest names no relink_backup_path —`
+  instead of `… but  is missing —`, and a recorded-but-absent path is named
+  (`docs/KNOWN-ISSUES.md` KI-05 item 1,
+  `tools/tests/test_installer_r9_findings.py`).
+
+### Added
+
+- `sbin/awg-setup`: an empty answer at `Endpoint IPv4 address:` or `Egress device:` now detects that value from the host (the egress interface's single globally routable IPv4, and the single IPv4 default-route interface) and prints its provenance in the plan; a private/CGNAT egress still asks for `--endpoint`, no network call or new command is added, and a non-interactive run stays exit 2 with zero probes (`tools/tests/test_awg_setup.py`, `AutoDetectContract`).
+
+## [0.2.0] — 2026-11-07
+
+Security hardening, a real test gate, install rollback, and the documentation
+that says what is and is not verified. Baseline: OpenBSD 8.0 amd64,
+`tools/upstream/8.0.sha256`.
+
+### Security
+
+Fixed, with the surface each one needed to reach:
+
+- kernel panics from configuration: `S1`–`S4` were accepted up to 65535 and the
+  next handshake died in `m_clget` (`AWG-002`); `Jmin > Jmax` produced junk that
+  the peer never expected (`AWG-016`); a jumbo MTU plus `S4` crossed
+  `MAXMCLBYTES` on transmit (`AWG-002`).
+- kernel panic from a plain `ifconfig` command: `awgversion legacy` on a 3.1
+  interface freed an uninitialised stack array (`AWG-030`, `panic: free:
+  non-malloced addr ... type devbuf`).
+- root command execution from a provider-supplied config: numeric fields reached
+  a bash arithmetic context (`AWG-003`).
+- private key disclosure: the key travelled on the `ifconfig` argument vector
+  and into the log (`AWG-005`); config file modes were assumed, not enforced
+  (`AWG-010`).
+- supply chain: `install.sh` built root-owned kernel sources and a base
+  `ifconfig` from unverified downloads (`AWG-006`); fixed `/tmp` paths were
+  followed as root (`AWG-009`).
+- silent VPN leak: `AllowedIPs = ::/0` with an IPv4-only `Address` skipped the
+  IPv6 routes and exited 0 (`AWG-011`). Now fails closed;
+  `AWG_ALLOW_IPV6_BYPASS=1` restores the old behaviour.
+- installer could report success for a kernel it never built, because
+  `make | tee` returns tee's status (`AWG-031`).
+- publish gate: the WireGuard-key rule could never match, so the leak scanner
+  said "clean" unconditionally (`AWG-012`).
+- kernel correctness: 16-bit receive-rekey margin (`AWG-017`), NULL iterator in
+  `awg_index_drop()` (`AWG-019`), timings not cross-checked across separate
+  ioctls (`AWG-008`), `awgversion legacy` resurrecting the previous I-packet
+  (`AWG-028`), one static underload timer shared by every interface
+  (`AWG-015`), ispec leak on an error path (`AWG-022`), and `sync-check.py`
+  exiting 0 when upstream added or removed a function (`AWG-024`).
+
+Accepted with reasoning rather than patched: `PreUp`/`PostUp` hooks are a root
+program by design (`AWG-004`), `DisableCookies` removes the pre-handshake gate
+(`AWG-007`), padding is not charged against `if_mtu` (`AWG-018`), the `Jc` burst
+is bounded at 96 KB per handshake (`AWG-021`), obfuscation fields are read
+lock-free on the packet path (`AWG-020`), and legacy `H1`–`H4` collisions are
+not rejected (`docs/LOCKING.md` §5, because classification is length-first).
+
+### Added
+
+- `tools/lab/` gates behind `make check-vm`: `smoke-test` (lifecycle,
+  handshake, malformed input), `wire-test` (zero-length to 65 000-byte
+  datagrams), `matrix-test` (every parameter at its bound and the
+  interdependent rules), `stress-test` (200 version switches and peer churn
+  under traffic).
+- `tools/lab/interop-test.sh` and `make check-interop`: two VMs, real link,
+  3.1 handshake, ICMP through the tunnel, 8 MiB transfer, counters.
+- `Makefile`: `check`, `check-vm`, `check-interop`, `baseline`, `manifest`.
+- `tools/upstream-diff.py` + `tools/upstream/8.0.sha256`: function-level
+  divergence against a recorded stock tree (40 identical / 37 modified /
+  24 AWG-only in `if_awg.c`; 36 / 5 / 4 in `awg_noise.c`).
+- `tools/release-manifest.py` (kernel, patch and tool hashes with test results)
+  and `.github/workflows/ci.yml` (host checks on every push; kernel build on a
+  self-hosted OpenBSD runner when `OPENBSD_RUNNER=true`).
+- Documentation: `ARCHITECTURE.md`, `UPSTREAM-TRACKING.md`, `SECURITY-AUDIT.md`,
+  `LOCKING.md`, `RUNBOOK-security-updates.md`, `ADMIN-INTERFACE.md`.
+
+### Changed
+
+- `install.sh`: `--check` (report, change nothing), `--build-only` (verified
+  artifact, `/bsd` untouched), `--kernel-only` (staged swap, the replaced kernel
+  kept as `/bsd.awg-prev` and `/obsd`), `--rollback` (restores the pair, parks
+  the failed kernel as `/bsd.failed.<timestamp>`).
+- `awg-quick`: numeric validation for every parameter, `awgkey -` so the
+  private key never reaches `argv`, redacting `cmd()`, `0600` config
+  requirement, IPv6 fail-closed.
+- `conf/files` registration attaches `wg_cookie.c` and the crypto helpers to the
+  `awg` attribute, so a kernel with `awg` but without `wg` links.
+- README and test docs distinguish what this fork verified from what the
+  upstream fork reported.
+
+### Known limitations
+
+- Lock-free obfuscation reads: a reconfiguration can drop packets mid-update;
+  no memory-safety consequence (`docs/LOCKING.md` §2-§4, snapshot refactor
+  planned).
+- No long-run soak, no fuzzing, no throughput measurement with `iperf3` in this
+  repository; the two-VM lab has no third machine, so client interoperability
+  (Android/Windows, `amneziawg-go`, Linux module) is inherited, not re-run.
+- 7.9 compiles but has no kernel build or runtime test.
+
+### Verification
+
+- OpenBSD 8.0 amd64 KVM: `install.sh --all` from scratch, kernel `AWG.MP#5`,
+  `make check-vm` all four gates pass, `make check-interop` passes against a
+  second VM, `--rollback` booted the previous kernel and was verified by
+  `uname -v`.
+- `make check` on a clean checkout: shell syntax, Python compile, publish scan,
+  generated patch current.
+
+## Older releases
+
+`v0.1.0` … `v0.1.5` predate the changelog; see the git tags. `v0.1.5` was the
+three-way sync check.

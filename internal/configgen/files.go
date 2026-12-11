@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: ISC
+
+package configgen
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// WritePrivate writes data to a file with exclusive create and mode 0600.
+// If replace is true, writes to a temp file and atomically renames.
+func WritePrivate(path, text string, mode os.FileMode, replace bool) error {
+	// O_NOFOLLOW is not available on all platforms (e.g., Windows)
+	// On Unix it's typically 0x100000, but we'll skip it for portability
+	// The security check is done via Lstat before opening
+
+	if replace {
+		if info, err := fileSys.Lstat(path); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return refuse("%s is a symlink — refusing to write through it", path)
+			}
+		}
+		tmp := path + ".new"
+		if err := fileSys.CreateExclusive(tmp, []byte(text), mode); err != nil {
+			return err
+		}
+		if err := fileSys.Rename(tmp, path); err != nil {
+			fileSys.Remove(tmp)
+			return err
+		}
+		return nil
+	}
+
+	if err := fileSys.CreateExclusive(path, []byte(text), mode); err != nil {
+		if os.IsExist(err) {
+			return refuse("%s already exists — refusing to overwrite", path)
+		}
+		return err
+	}
+	return nil
+}
+
+func sha256Text(text string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+}
+
+func makeOutputDir(path string) error {
+	if err := fileSys.MkdirAll(path, 0o700); err != nil {
+		return refuse("cannot create %s: %v", path, err)
+	}
+	info, err := fileSys.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return refuse("%s is not a directory", path)
+	}
+	return fileSys.Chmod(path, 0o700)
+}
+
+// FileRecord represents a generated file entry in the manifest.
+type FileRecord struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Mode   string `json:"mode"`
+	SHA256 string `json:"sha256"`
+}
+
+// Manifest represents the generation manifest.
+type Manifest struct {
+	Tool          string            `json:"tool"`
+	ToolVersion   string            `json:"tool_version"`
+	Profile       string            `json:"profile"`
+	Protocol      string            `json:"protocol"`
+	Seeded        bool              `json:"seeded"`
+	Interface     string            `json:"interface"`
+	ListenPort    int               `json:"listen_port"`
+	Endpoint      string            `json:"endpoint"`
+	Subnets       []string          `json:"subnets"`
+	DualStack     bool              `json:"dual_stack"`
+	Excluded      []string          `json:"excluded"`
+	DNS           []string          `json:"dns"`
+	DNSMode       string            `json:"dns_mode"`
+	DNSSource     string            `json:"dns_source"`
+	AllowedIPs    []string          `json:"allowed_ips"`
+	MTU           MTUInfo           `json:"mtu"`
+	PathMTU       int               `json:"path_mtu"`
+	Server        ManifestServer    `json:"server"`
+	Peers         []ManifestPeer    `json:"peers"`
+	Fields        map[string]string `json:"fields"`
+	FieldCoverage FieldCoverage     `json:"field_coverage"`
+	Commands      map[string]any    `json:"commands"`
+	PF            map[string]any    `json:"pf"`
+	Files         []FileRecord      `json:"files"`
+	Notes         []string          `json:"notes"`
+}
+
+type ManifestServer struct {
+	PublicKey    string `json:"public_key"`
+	Address      string `json:"address"`
+	PresharedKey bool   `json:"preshared_key"`
+}
+
+type ManifestPeer struct {
+	Name         string `json:"name"`
+	PublicKey    string `json:"public_key"`
+	Address      string `json:"address"`
+	AllowedIP    string `json:"allowed_ip"`
+	PresharedKey bool   `json:"preshared_key"`
+	File         string `json:"file"`
+}
+
+type FieldCoverage struct {
+	ProfileFields   []string `json:"profile_fields"`
+	Emitted         []string `json:"emitted"`
+	RequiredPresent []string `json:"required_present"`
+	MissingRequired []string `json:"missing_required"`
+}
+
+// Generate writes all artifacts and returns the manifest and file contents.
+func Generate(p *Params, keys map[string]any, outdir string, newPeers map[string]bool, replace bool) (Manifest, map[string]string, error) {
+	if err := makeOutputDir(outdir); err != nil {
+		return Manifest{}, nil, err
+	}
+
+	files := make(map[string]string)
+	var written []FileRecord
+
+	emit := func(name, text string, mode os.FileMode) error {
+		path := filepath.Join(outdir, name)
+		if err := WritePrivate(path, text, mode, replace); err != nil {
+			return err
+		}
+		files[name] = text
+		written = append(written, FileRecord{
+			Name:   name,
+			Path:   path,
+			Mode:   fmt.Sprintf("0o%o", mode),
+			SHA256: sha256Text(text),
+		})
+		return nil
+	}
+
+	serverName := fmt.Sprintf("%s.server.conf", p.Name)
+	serverText := ServerConf(p, keys)
+	if err := emit(serverName, serverText, 0o600); err != nil {
+		return Manifest{}, nil, err
+	}
+	keys["server_conf_path"] = fmt.Sprintf("/etc/amnezia/amneziawg/%s.conf", p.Iface)
+
+	peers := keys["peers"].([]map[string]any)
+	for _, peer := range peers {
+		peerName := peer["name"].(string)
+		if newPeers != nil && !newPeers[peerName] {
+			continue
+		}
+		clientText := ClientConf(p, keys, mapStringString(peer))
+		clientName := clientFileName(p, peerName)
+		if err := emit(clientName, clientText, 0o600); err != nil {
+			return Manifest{}, nil, err
+		}
+	}
+
+	commands := ServerCommands(p, keys)
+	pf := PFSnippet(p, keys)
+
+	scriptName := fmt.Sprintf("%s.server-commands.sh", p.Name)
+	if err := emit(scriptName, commands["script"].(string), 0o700); err != nil {
+		return Manifest{}, nil, err
+	}
+
+	pfName := fmt.Sprintf("%s.pf.conf", p.Name)
+	pfLines := pf["lines"].([]string)
+	pfText := ""
+	for i, line := range pfLines {
+		pfText += line
+		if i < len(pfLines)-1 || true {
+			pfText += "\n"
+		}
+	}
+	if err := emit(pfName, pfText, 0o600); err != nil {
+		return Manifest{}, nil, err
+	}
+
+	serverPublic := keys["server_public"].(string)
+	serverAddress := keys["server_address"].(string)
+	firstPSK := false
+	if len(peers) > 0 {
+		if psk, ok := peers[0]["psk"].(string); ok && psk != "" {
+			firstPSK = true
+		}
+	}
+
+	manifest := Manifest{
+		Tool:        "awg-config-gen",
+		ToolVersion: TOOL_VERSION,
+		Profile:     p.Profile,
+		Protocol:    p.version(),
+		Seeded:      p.Seeded,
+		Interface:   p.Iface,
+		ListenPort:  p.Port,
+		Endpoint:    p.Endpoint,
+		Subnets:     subnetStrings(p.Subnets),
+		DualStack:   p.DualStack,
+		Excluded:    nonNilStringSlice(p.Excludes),
+		DNS:         nonNilStringSlice(p.DNS),
+		DNSMode:     dnsMode(p),
+		DNSSource:   dnsSource(p),
+		AllowedIPs:  p.AllowedIPs,
+		MTU:         p.MTU,
+		PathMTU:     p.PathMTU,
+		Server: ManifestServer{
+			PublicKey:    serverPublic,
+			Address:      serverAddress,
+			PresharedKey: firstPSK,
+		},
+		Peers:         make([]ManifestPeer, len(peers)),
+		Fields:        manifestFields(p),
+		FieldCoverage: manifestFieldCoverage(p),
+		Commands:      commands,
+		PF:            pf,
+		Files:         written,
+		Notes: []string{
+			"No Version key in any config file, either side: the official client has no such key (docs/AWG-CONFIG-GEN.md), and a config carrying it was refused on a phone. The awgctl set command names the version explicitly; that is server-side CLI state, not the client import path.",
+			"Private keys, PSKs and the header-protection key are in the 0600 files only.",
+		},
+	}
+
+	for i, peer := range peers {
+		peerMap := mapStringString(peer)
+		manifest.Peers[i] = ManifestPeer{
+			Name:         peerMap["name"],
+			PublicKey:    peerMap["public_key"],
+			Address:      peerMap["address"],
+			AllowedIP:    peerMap["allowed_ip"],
+			PresharedKey: peerMap["psk"] != "",
+			File:         clientFileName(p, peerMap["name"]),
+		}
+	}
+
+	// Write manifest file
+	var manifestBody bytes.Buffer
+	enc := json.NewEncoder(&manifestBody)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(manifest); err != nil {
+		return Manifest{}, nil, err
+	}
+	manifestPath := filepath.Join(outdir, fmt.Sprintf("%s.manifest.json", p.Name))
+	if err := WritePrivate(manifestPath, manifestBody.String(), 0o600, replace); err != nil {
+		return Manifest{}, nil, err
+	}
+
+	return manifest, files, nil
+}
+
+func subnetStrings(subnets []netip.Prefix) []string {
+	out := make([]string, len(subnets))
+	for i, n := range subnets {
+		out[i] = n.String()
+	}
+	return out
+}
+
+func dnsMode(p *Params) string {
+	if p.DNSNone {
+		return "none"
+	}
+	return "resolver"
+}
+
+func dnsSource(p *Params) string {
+	if p.DNSNone {
+		return "none: a split profile ships no client resolver, so nothing is derived from the subnet"
+	}
+	return "single configured resolver, never derived from the peer subnet"
+}
+
+func manifestFields(p *Params) map[string]string {
+	fields := make(map[string]string, len(p.Fields))
+	keys := make([]string, 0, len(p.Fields))
+	for k := range p.Fields {
+		keys = append(keys, k)
+	}
+	// Sort keys to match Python's sort_keys=True
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := p.Fields[k]
+		spec, ok := FIELD_BY_NAME[strings.ToLower(k)]
+		if ok && spec.Kind == KindKey && v != "<generated>" {
+			fields[k] = SECRET_MARKER
+		} else {
+			fields[k] = v
+		}
+	}
+	return fields
+}
+
+func manifestFieldCoverage(p *Params) FieldCoverage {
+	profileFields := make([]string, len(PROFILES[p.Profile]))
+	copy(profileFields, PROFILES[p.Profile])
+	sort.Strings(profileFields)
+
+	emitted := make([]string, 0, len(p.Fields))
+	for k := range p.Fields {
+		emitted = append(emitted, k)
+	}
+	sort.Strings(emitted)
+
+	requiredPresent := make([]string, 0)
+	missingRequired := make([]string, 0)
+	for _, req := range FIELDS_REQUIRED {
+		if _, ok := p.Fields[req]; ok {
+			requiredPresent = append(requiredPresent, req)
+		} else {
+			missingRequired = append(missingRequired, req)
+		}
+	}
+	// The order is FIELDS_REQUIRED, not sorted: the oracle lists the required
+	// fields in the order it declares them, and the manifest is compared byte
+	// for byte against that.
+
+	return FieldCoverage{
+		ProfileFields:   profileFields,
+		Emitted:         emitted,
+		RequiredPresent: requiredPresent,
+		MissingRequired: missingRequired,
+	}
+}
+
+func nonNilStringSlice(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}

@@ -95,13 +95,14 @@ func runNew(args []string) int {
 	noDNS := fs.Bool("no-dns", false, "alias for --dns none: no DNS = line in the client file; the profile must be split (every AllowedIPs entry inside the tunnel subnet)")
 	allowedIPs := multiFlag(fs, "allowed-ips", "client AllowedIPs entry, repeatable (default 0.0.0.0/0; with --dual-stack, 0.0.0.0/0 and ::/0)")
 	dualStack := fs.Bool("dual-stack", false, "also allocate an IPv6 tunnel address and advertise ::/0; needs a second --subnet <v6-prefix>. Off by default: without a v6 subnet and egress, ::/0 would blackhole every v6 request the tunnel claims")
+	nat6 := fs.String("nat6", "", "global IPv6 address NAT66 rewrites the tunnel subnet to, e.g. 2001:db8::1. Without it no inet6 nat-to rule is emitted: OpenBSD's (egress:0) would pick the link-local address")
 	endpoint := fs.String("endpoint", "vpn.example.com:51820", "server endpoint the client dials, host:port")
 	port := fs.Int("port", 51820, "server ListenPort")
 	iface := fs.String("interface", "awg0", "server interface name")
 	pathMTU := fs.Int("path-mtu", 1280, "underlay path MTU the tunnel must fit (mobile default 1280)")
 	mtu := fs.Int("mtu", 0, "override the derived tunnel MTU (0 = derive)")
 	trailerBudget := fs.Int("trailer-budget", configgen.TRAILER_BUDGET, "bytes budgeted for RandomTrailers in the MTU arithmetic")
-	keepalive := fs.String("keepalive", "", "PersistentKeepalive value or range")
+	keepalive := fs.String("keepalive", "", "PersistentKeepalive value or range; the client file always carries the lower bound as a scalar (awg-quick refuses a range), while the 3.1 server command list keeps the range")
 	noPSK := fs.Bool("no-psk", false, "omit PresharedKey (it is on by default in every profile)")
 	add := fs.String("add", "", "extra AWG fields, comma separated")
 	drop := fs.String("drop", "", "profile fields to drop, comma separated")
@@ -150,6 +151,7 @@ func runNew(args []string) int {
 		PathMTU:       *pathMTU,
 		DualStack:     *dualStack,
 		Subnet:        *subnet,
+		NAT6:          *nat6,
 		DNS:           *dns,
 		NoDNS:         *noDNS,
 		AllowedIPs:    *allowedIPs,

@@ -75,16 +75,20 @@ type FileRecord struct {
 
 // Manifest represents the generation manifest.
 type Manifest struct {
-	Tool          string            `json:"tool"`
-	ToolVersion   string            `json:"tool_version"`
-	Profile       string            `json:"profile"`
-	Protocol      string            `json:"protocol"`
-	Seeded        bool              `json:"seeded"`
-	Interface     string            `json:"interface"`
-	ListenPort    int               `json:"listen_port"`
-	Endpoint      string            `json:"endpoint"`
-	Subnets       []string          `json:"subnets"`
-	DualStack     bool              `json:"dual_stack"`
+	Tool        string   `json:"tool"`
+	ToolVersion string   `json:"tool_version"`
+	Profile     string   `json:"profile"`
+	Protocol    string   `json:"protocol"`
+	Seeded      bool     `json:"seeded"`
+	Interface   string   `json:"interface"`
+	ListenPort  int      `json:"listen_port"`
+	Endpoint    string   `json:"endpoint"`
+	Subnets     []string `json:"subnets"`
+	DualStack   bool     `json:"dual_stack"`
+	// NAT6 is the operator's global IPv6 address for NAT66. Omitted entirely
+	// when --nat6 was not given, so such a manifest stays byte-identical to the
+	// pre-NAT66 output, and `peer` reads it back to keep the rule in place.
+	NAT6          string            `json:"nat6,omitempty"`
 	Excluded      []string          `json:"excluded"`
 	DNS           []string          `json:"dns"`
 	DNSMode       string            `json:"dns_mode"`
@@ -109,10 +113,15 @@ type ManifestServer struct {
 }
 
 type ManifestPeer struct {
-	Name         string `json:"name"`
-	PublicKey    string `json:"public_key"`
-	Address      string `json:"address"`
+	Name      string `json:"name"`
+	PublicKey string `json:"public_key"`
+	Address   string `json:"address"`
+	// Address6 and AllowedIP6 are the IPv6 half of a dual-stack peer. They are
+	// omitted entirely for a single-stack peer, so that manifest stays
+	// byte-identical to the pre-v6 output.
+	Address6     string `json:"address6,omitempty"`
 	AllowedIP    string `json:"allowed_ip"`
+	AllowedIP6   string `json:"allowed_ip6,omitempty"`
 	PresharedKey bool   `json:"preshared_key"`
 	File         string `json:"file"`
 }
@@ -209,6 +218,7 @@ func Generate(p *Params, keys map[string]any, outdir string, newPeers map[string
 		Endpoint:    p.Endpoint,
 		Subnets:     subnetStrings(p.Subnets),
 		DualStack:   p.DualStack,
+		NAT6:        p.NAT6,
 		Excluded:    nonNilStringSlice(p.Excludes),
 		DNS:         nonNilStringSlice(p.DNS),
 		DNSMode:     dnsMode(p),
@@ -239,7 +249,9 @@ func Generate(p *Params, keys map[string]any, outdir string, newPeers map[string
 			Name:         peerMap["name"],
 			PublicKey:    peerMap["public_key"],
 			Address:      peerMap["address"],
+			Address6:     peerMap["address6"],
 			AllowedIP:    peerMap["allowed_ip"],
+			AllowedIP6:   peerMap["allowed_ip6"],
 			PresharedKey: peerMap["psk"] != "",
 			File:         clientFileName(p, peerMap["name"]),
 		}

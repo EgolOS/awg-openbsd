@@ -169,7 +169,19 @@ func routeStep(route Route, iface string) *Step {
 		// OpenBSD route(8): -iface marks the destination as directly reachable
 		// and does NOT accept an interface name as a gateway; the interface is
 		// honoured only with -link, as the manual's own example shows.
-		argv = append(argv, "-net", route.Network, "-link", "-iface", iface)
+		//
+		// An exact-host IPv4 prefix (192.0.2.2/32) must use -host: on
+		// OpenBSD 8.0, getaddr() for AF_INET returns bits == 32 without
+		// setting RTA_NETMASK, and `-net <v4>/32` then dies with
+		// "netmask missing" (issue #3). `add -host <addr> -link -iface`
+		// was measured rc=0; IPv6 /128 stays `-net` because the AF_INET6
+		// path sets RTA_NETMASK and route(8) accepts it.
+		modifier, destination := "-net", route.Network
+		if prefix, err := netip.ParsePrefix(route.Network); err == nil &&
+			prefix.Addr().Is4() && prefix.Bits() == prefix.Addr().BitLen() {
+			modifier, destination = "-host", prefix.Addr().String()
+		}
+		argv = append(argv, modifier, destination, "-link", "-iface", iface)
 		description = fmt.Sprintf("route %s through %s", route.Network, iface)
 	}
 	return &Step{

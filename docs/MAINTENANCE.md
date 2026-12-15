@@ -9,7 +9,7 @@ the two release windows (May and November) plus any errata that touches `wg(4)`.
 record). Release tags mark published points; the tree may be ahead of the newest
 tag, so the manifest — not the tag — is what says which upstream tree the driver
 was compared against. The tags that exist, their commits and their archive
-digests are in `RELEASE-PINS.md`; that table, not this page,
+digests are in [`RELEASE-PINS.md`](RELEASE-PINS.md); that table, not this page,
 is the authority.
 
 ## 1. Get the new tree and report the delta

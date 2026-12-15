@@ -1,6 +1,6 @@
 # awg-config-gen — first-party config generator
 
-`tools/awg-config-gen` turns one set of parameters into a tunnel: a server
+`build/awg-config-gen` turns one set of parameters into a tunnel: a server
 config, an installer command list, a packet-filter snippet, one client file per
 peer, and a manifest that records what was generated without recording any
 secret. It emits every AmneziaWG 3.1 field the protocol defines, uses a
@@ -13,19 +13,19 @@ tool writes is either accepted by an AmneziaWG client or rejected loudly here.
 
 ## Quick start
 
-Prerequisites, all of them ordinary: a checkout of this repository, and a run from
-the repository root, because the commands below call `tools/awg-config-gen` by that
-relative path — that copy is the Python oracle and needs Python 3 (one script, no
-third-party imports). The tool the installer ships is the Go binary
+Prerequisites, all of them ordinary: a checkout of this repository, a Go
+toolchain on the build host, and a run from the repository root. Build the
+tools once with `make go-build`; the commands below call `build/awg-config-gen`
+by that relative path. The installer ships the same Go binary as
 `/usr/local/sbin/awg-config-gen`, which needs no interpreter and takes the same
-arguments (`docs/INSTALL.md` §5.1). Generating a tunnel needs no root and touches no
-interface; installing the server half on the OpenBSD host is a separate, privileged
-step (`docs/INSTALL.md`).
+arguments (`docs/INSTALL.md` §5.1). Generating a tunnel needs no root and touches
+no interface; installing the server half on the OpenBSD host is a separate,
+privileged step (`docs/INSTALL.md`).
 
 <!-- awg-gen-example:quick-start -->
 ```sh
 # 1. one tunnel, one client
-tools/awg-config-gen new --profile 3.1-full \
+build/awg-config-gen new --profile 3.1-full \
     --name awg0 --peer-name phone \
     --subnet 10.8.0.0/24 \
     --dns 10.8.0.1 \
@@ -33,19 +33,19 @@ tools/awg-config-gen new --profile 3.1-full \
     --output "$HOME/awg"
 
 # 2. add a second client later
-tools/awg-config-gen peer --manifest "$HOME/awg/awg0.manifest.json" --peer-name laptop
+build/awg-config-gen peer --manifest "$HOME/awg/awg0.manifest.json" --peer-name laptop
 
 # 3. check the first client file against the manifest
-tools/awg-config-gen check "$HOME/awg/awg0.phone.conf" --manifest "$HOME/awg/awg0.manifest.json"
+build/awg-config-gen check "$HOME/awg/awg0.phone.conf" --manifest "$HOME/awg/awg0.manifest.json"
 
 # 4. and the second one
-tools/awg-config-gen check "$HOME/awg/awg0.laptop.conf" --manifest "$HOME/awg/awg0.manifest.json"
+build/awg-config-gen check "$HOME/awg/awg0.laptop.conf" --manifest "$HOME/awg/awg0.manifest.json"
 ```
 <!-- /awg-gen-example:quick-start -->
 
 The four commands above run in order, verbatim, as an ordinary user. They are
 not a transcription of a tested run: `make check-tests` reads this block off
-this page, accepts only these four `tools/awg-config-gen` command lines —
+this page, accepts only these four `build/awg-config-gen` command lines —
 anything else is refused before anything runs — and starts the generator
 itself into a scratch `$HOME`, so the arguments you copy and the arguments
 that are tested are the same. Two things the example is
@@ -117,6 +117,19 @@ Two consequences:
 parameters are present: the official client refuses a config that carries AWG
 fields without them, which is why every profile emits them.
 
+### A client keepalive is a scalar; the server's may be a range
+
+`3.1-full` and `max` default `PersistentKeepalive` to the range `25-35`. That is
+the 3.1 kernel/server spelling (`awgpka 25-35` in the generated setup script
+stays as it is), but it is not a client spelling: `awg-quick` refuses the file
+with `PersistentKeepalive: 25-35: not an integer (expected 0 … 65535)`
+(`internal/awgconf/validate.go`, honourable mode) and the official client
+import expects a scalar too. The generated client file therefore carries a
+single integer — the lower bound of the range (`PersistentKeepalive = 25`,
+or the low end of a `--keepalive` value you passed). The manifest and the
+server command list keep the range unchanged, and a malformed `--keepalive`
+value is still refused up front rather than quietly narrowed.
+
 ### The MTU is derived, never copied
 
 ```
@@ -174,9 +187,63 @@ server command list gains the matching `ifconfig <iface> inet6 …` line. The v6
 prefix is never invented: the flag refuses unless you pass a second
 `--subnet <v6-prefix>` (a ULA such as `fd00:dead:beef:1::/64` is the usual
 choice), because the prefix is a routing decision the operator has already made
-or has not. One gap, stated plainly: the manifest records the v6 subnet and the
-flag, but the per-peer v6 address lives only in that peer's client file — the
-manifest's peer entry still names just the IPv4 address.
+or has not. Both halves of the peer reach the server config: the server
+`[Peer]` line carries both CIDRs (`AllowedIPs = 10.8.0.2/32, fd00:dead:beef:1::2/128`)
+and the manifest peer entry records `address6` and `allowed_ip6` alongside the
+v4 `address` and `allowed_ip`. Those two keys are omitted entirely for a
+single-stack peer, so such a manifest is byte-identical to the pre-v6 output.
+
+`--dual-stack` alone does not give the tunnel NAT66 on the server side: that
+needs the host's global IPv6 address, and `--nat6` is the flag for it (next
+section).
+
+### NAT66 needs the host's global address, so it is a flag and never a guess
+
+A dual-stack tunnel does **not** get a NAT66 rule by default, and the reason is
+a silent failure this generator used to ship: OpenBSD resolves `(egress:0)` in
+an inet6 rule to the interface's *first IPv6 address*, which is the link-local
+one (`fe80::…`). A `nat-to (egress:0)` inet6 line therefore rewrites the tunnel
+subnet to an address nothing can route a reply back to — the tunnel handshakes,
+IPv4 NAT works, and every IPv6 flow dies on the way home. The netcup deployment
+of 2026-12-15 only worked because the rule had been hand-edited to the host's
+global address.
+
+Pass that address explicitly:
+
+```sh
+build/awg-config-gen new --profile 3.1-full \
+    --subnet 10.8.0.0/24 --subnet fd00:dead:beef:1::/64 --dual-stack \
+    --nat6 2001:db8::1 \
+    --endpoint vpn.example.org --output "$HOME/awg"
+```
+
+which emits
+
+```
+match out on egress inet6 from fd00:dead:beef:1::/64 to any nat-to 2001:db8::1
+```
+
+Without `--nat6` no active inet6 `nat-to` line is emitted at all: the snippet
+carries a comment block that says the above and names the flag (or the
+hand-written rule) instead. A snippet with a broken rule is worse than a snippet
+with a comment — the broken one loads, looks right, and forwards nothing.
+
+| form | what pf resolves it to | when this tool emits it |
+|---|---|---|
+| `nat-to (egress:0)` in `inet` | the egress interface's IPv4 address | always, for each v4 tunnel subnet |
+| `nat-to (egress:0)` in `inet6` | the interface's first IPv6 address — the link-local | never |
+| `nat-to <addr>` in `inet6` | the address as written | only with `--nat6 <global-ipv6>` |
+
+`--nat6` refuses anything that cannot be a return path: a value that does not
+parse, an IPv4 address, a zone (`2001:db8::1%eth0`), the link-local range, a ULA
+(`fc00::/7`), loopback, multicast and the unspecified address. It also refuses
+to run without an IPv6 tunnel subnet, since there would be nothing to rewrite.
+The address is recorded as `nat6` in the manifest — omitted entirely when the
+flag was not given, so such a manifest stays byte-identical to the pre-NAT66
+output — and `peer` reads it back, so adding a client cannot silently drop the
+rule. Documentation-range addresses (`2001:db8::/32`) are accepted: the argument
+is *the address this host actually carries*, and the tool has no way to check
+that against a host it is not running on.
 
 ### No `Version` key in any config file
 
@@ -236,7 +303,9 @@ python3 tools/tests/test_awg_config_gen_guide.py
 83 + 10 tests, both discovered by `make check-tests`. The first file covers
 golden bytes per profile, RFC 7748 vectors, allocator and exclusion behaviour,
 and negative cases (inverted `H` ranges, 3.1 fields in a legacy profile,
-duplicate addresses, tampered keys, `--dual-stack` without a v6 subnet, endpoint
+duplicate addresses, tampered keys, `--dual-stack` without a v6 subnet, `--nat6`
+values that cannot be a return path (the link-local, a ULA, an IPv4 address, a
+zoned address, or any `--nat6` without a v6 subnet), endpoint
 with no port). The MTU cases pin both halves of the rule above: the warning is
 present in the manifest and the client file, it is absent from stderr, and a
 `3.1-full` run under 1200 is never told it is running `max`. The PF cases pin

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -16,6 +17,22 @@ func InterfaceAddresses(entry map[string]string) []string {
 		addrs = append(addrs, v)
 	}
 	return addrs
+}
+
+// clientKeepalive is the scalar a client file carries. Profiles such as
+// 3.1-full describe PersistentKeepalive as a range (25-35) and the 3.1
+// kernel/server path takes that range, but the same release's awg-quick refuses
+// it ("PersistentKeepalive: 25-35: not an integer (expected 0 … 65535)") and so
+// does the official client import, so the client file gets the lower bound.
+func clientKeepalive(p *Params) string {
+	lo, _, err := parseRange(p.Keepalive, 43200, "PersistentKeepalive")
+	if err != nil {
+		// NewParams refuses this before anything is generated; reaching here
+		// means a caller built Params by hand, and writing the unvalidated
+		// value into a client file is exactly the defect this guards against.
+		panic(fmt.Sprintf("configgen: client keepalive: %v", err))
+	}
+	return strconv.Itoa(lo)
 }
 
 // ClientConf generates the client config file content.
@@ -44,7 +61,7 @@ func ClientConf(p *Params, keys map[string]any, peer map[string]string) string {
 	if psk, ok := peer["psk"]; ok && psk != "" {
 		out = append(out, fmt.Sprintf("PresharedKey = %s", psk))
 	}
-	out = append(out, fmt.Sprintf("PersistentKeepalive = %s", p.Keepalive))
+	out = append(out, fmt.Sprintf("PersistentKeepalive = %s", clientKeepalive(p)))
 	return strings.Join(out, "\n") + "\n"
 }
 
@@ -73,7 +90,10 @@ func ServerConf(p *Params, keys map[string]any) string {
 		if psk, ok := peer["psk"].(string); ok && psk != "" {
 			out = append(out, fmt.Sprintf("PresharedKey = %s", psk))
 		}
-		out = append(out, fmt.Sprintf("AllowedIPs = %s", peer["allowed_ip"]))
+		// A dual-stack peer owns an address in both families; both its
+		// AllowedIPs entries have to be here or the server routes the v6 half
+		// of the tunnel nowhere. Single-stack peers still render one CIDR.
+		out = append(out, fmt.Sprintf("AllowedIPs = %s", strings.Join(p.allowedIPsFor(mapStringString(peer)), ", ")))
 	}
 	return strings.Join(out, "\n") + "\n"
 }
@@ -406,16 +426,6 @@ func PFSnippet(p *Params, keys map[string]any) map[string]any {
 		}
 	}
 
-	dns4 := make([]string, 0)
-	dns6 := make([]string, 0)
-	for _, d := range p.DNS {
-		if strings.Contains(d, ":") {
-			dns6 = append(dns6, d)
-		} else {
-			dns4 = append(dns4, d)
-		}
-	}
-
 	var lines []string
 	resolverPasses := []map[string]string{}
 	var peerBlocks []map[string]string
@@ -480,10 +490,9 @@ func PFSnippet(p *Params, keys map[string]any) map[string]any {
 
 	for _, peer := range peers {
 		peerMap := mapStringString(peer)
-		for _, denyFamily := range [][3]string{{"inet", strings.Join(deny4, " "), strings.Join(dns4, " ")}, {"inet6", strings.Join(deny6, " "), strings.Join(dns6, " ")}} {
+		for _, denyFamily := range [][2]string{{"inet", strings.Join(deny4, " ")}, {"inet6", strings.Join(deny6, " ")}} {
 			family := denyFamily[0]
 			deny := denyFamily[1]
-			dns := denyFamily[2]
 			src := peerSource(peerMap, family)
 			if src == "" {
 				continue
@@ -492,7 +501,12 @@ func PFSnippet(p *Params, keys map[string]any) map[string]any {
 			peerBlocks = append(peerBlocks, map[string]string{"peer": peerMap["name"], "line": line})
 			lines = append(lines, line)
 
-			if strings.TrimSpace(dns) != "" {
+			// In resolver mode every peer family that exists gets the 53/853
+			// block, whether or not p.DNS names a resolver of that family:
+			// with one IPv4 resolver a dual-stack v6 peer would otherwise have
+			// no v6 53/853 block at all, which is a DNS leak straight past the
+			// tunnel. --dns none (split profiles) still emits none of these.
+			if !p.DNSNone {
 				line = fmt.Sprintf("block drop in quick on %s %s proto { tcp udp } from %s to any port { 53, 853 } label \"%s\"", iface, family, src, label)
 				peerBlocks = append(peerBlocks, map[string]string{"peer": peerMap["name"], "line": line})
 				lines = append(lines, line)
@@ -516,8 +530,28 @@ func PFSnippet(p *Params, keys map[string]any) map[string]any {
 	if len(v6Subnets) > 0 {
 		lines = append(lines, "# The IPv6 half of a dual-stack tunnel has its own switch:")
 		lines = append(lines, "#   sysctl -w net.inet6.ip6.forwarding=1")
-		for _, net := range v6Subnets {
-			lines = append(lines, fmt.Sprintf("match out on egress inet6 from %s to any nat-to (egress:0)", net))
+		if p.NAT6 != "" {
+			// The address is the operator's, spelled out: in an inet6 rule
+			// OpenBSD's `(egress:0)' selects the interface's first IPv6
+			// address, which is the link-local, so the interface form would
+			// rewrite the tunnel subnet to an address with no return path.
+			lines = append(lines, "# NAT66 uses the explicit address from --nat6: `(egress:0)' would select")
+			lines = append(lines, "# the link-local address in inet6, and the tunnel subnet would have no")
+			lines = append(lines, "# return path.")
+			for _, net := range v6Subnets {
+				lines = append(lines, fmt.Sprintf("match out on egress inet6 from %s to any nat-to %s", net, p.NAT6))
+			}
+		} else {
+			// No active rule: a generator that cannot know the host's global
+			// address must not write a rule that silently picks the wrong
+			// source. The instruction stays, because an operator who never
+			// sees it gets a v6 tunnel that forwards nothing.
+			lines = append(lines, "# NAT66 is NOT emitted here. In an inet6 rule OpenBSD's `(egress:0)'")
+			lines = append(lines, "# selects the interface's first IPv6 address -- the link-local -- so a")
+			lines = append(lines, "# `nat-to (egress:0)' would rewrite the tunnel subnet to an address with")
+			lines = append(lines, "# no return path. Pass the egress host's global IPv6 address with")
+			lines = append(lines, "# `--nat6 <global-ipv6>' and this file carries the rule, or write the")
+			lines = append(lines, "# `match out on egress inet6 ... nat-to <addr>' line by hand.")
 		}
 	}
 
@@ -526,7 +560,7 @@ func PFSnippet(p *Params, keys map[string]any) map[string]any {
 	lines = append(lines, "# this automatically; the manual form is:")
 	lines = append(lines, "#   route add -host <endpoint-ip> $(route -n get default | awk '/gateway:/{print $2}')")
 
-	return map[string]any{
+	snippet := map[string]any{
 		"lines":           lines,
 		"resolver_passes": resolverPasses,
 		"peer_blocks":     peerBlocks,
@@ -535,4 +569,10 @@ func PFSnippet(p *Params, keys map[string]any) map[string]any {
 		"deny_v6":         deny6,
 		"rule":            "every resolver pass line index < every block index for the same peer",
 	}
+	// Only present when the operator named the address, so a manifest without
+	// --nat6 stays byte-identical to the pre-NAT66 output.
+	if p.NAT6 != "" {
+		snippet["nat6"] = p.NAT6
+	}
+	return snippet
 }

@@ -50,7 +50,7 @@ systems or from one test VPS.
 | [KI-03](#ki-03) | low | repaired | Build artifacts are tracked in the release and hijack the object directory |
 | [KI-04](#ki-04) | medium | fixed in `v0.4.0` | `awgctl show` on a configured interface could terminate abnormally |
 | [KI-05](#ki-05) | low | open (item 1 repaired) | `install.sh --rollback` prints an empty warning and the wrong banner |
-| [KI-06](#ki-06) | low | open (docs) | MTU guidance that omits the content-padding term: a tunnel connects and then stalls |
+| [KI-06](#ki-06) | low | fixed in `v0.6.1` | MTU guidance that omits the content-padding term: a tunnel connects and then stalls |
 | [KI-07](#ki-07) | low | open (docs) | A shared resolver needs its `:53` pass **above** the per-peer block |
 | [KI-08](#ki-08) | low | documented | A client file carrying `Version` is refused by the client |
 | [KI-09](#ki-09) | low | fixed | The v0.3.0 release notes understated what ships |
@@ -185,8 +185,8 @@ operator into a failure that looks like something else.
 ### KI-06
 
 **The MTU guidance has to include the content-padding term.**
-**Severity:** low · **Status:** open (documentation); the README now derives the
-MTU, the deployment walkthrough still hard-codes an MSS
+**Severity:** low · **Status:** fixed in `v0.6.1` (documentation; the deployment
+walkthrough now derives the MSS from the tunnel MTU)
 
 `S4` and content padding are added *outside* the tunnel MTU, so the datagram
 leaving the host is `mtu + S4 + padding` bytes. A worked formula of the form
@@ -208,8 +208,9 @@ MTU ≤ path_budget − S4 − max(ContentPaddingAddition)
 
 Lower the MSS clamp by the same overhead. Two data points (1280 stalls, 1200
 works) are not a matrix — the MTU matrix is *not run* (see below).
-*What would close it:* the same note in the deployment walkthrough's MSS
-fragment and troubleshooting table.
+*Closed in `v0.6.1`:* `install.sh` derives `max-mss = MTU − 40` from the smallest
+`MTU =` in `/etc/amnezia/amneziawg/*.conf`, and `DEPLOY-vps.md` shows the
+derived rule; `1380` is named only as the legacy 1420-MTU assumption.
 
 ### KI-07
 

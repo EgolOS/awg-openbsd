@@ -1,0 +1,34 @@
+# Release pin index
+
+Cumulative index of shipped releases. One row per tag; a published row is never
+rewritten (corrections go in the next release's notes). `docs/RELEASE-NOTES-<tag>.md`
+§"Acceptance pins" remains the authority for the gates of that release.
+
+| tag | release commit | tree | archive sha256 (and byte size) | source pin | evidence directory |
+|---|---|---|---|---|---|
+| v0.6.0 | b485422916f62a18f95989fbb291adb25aa46b09 | d036f31a6c1d4b52171710ed5732cd46d77bcbec | 51d0ba29c31a8416be1af2dd25fc2992a6200aeb6b71ad754729d1ba19071dee (5713626 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.0/PIN.txt (not shipped) |
+| v0.5.1 | 29670845ade4b820b8dc70d9076039f490b1513c | 506bd561464cd9d691e2637f0ecef8cf428d77f5 | 9de84dbe25c2a7ebddf9500c01221ece66db0886ac9898fcffaa1657f25b3c1b (843996 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.5.1/PIN.txt (not shipped) |
+| v0.5.0 | 21554c6b2a4659f6770e60d2f4fdff2d7b96e4a5 | 40acb3ca567d9a420aa46b973468c4c9ce24628e | 1382f3b41752bc829048ea13f8882e939a4b726b1e8a5b864d52fed141cd6da3 (841902 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.5.0/PIN.txt (not shipped) |
+| v0.5.0-rc1 | 0422041c963188f8fc22b4f46047a98bdbc1b537 | 2a456e4db8c90ebe3eebb9f324785f5ce762cbc1 | eb50b7457931c5c6ac59574cd38a82846cfe20a2b73dc093ababb9673b8b505a (835205 bytes) | 82c03b74c9ba1fd1ae39347618f4bfb9848a1ca8 | evidence/release/v0.5.0-rc1/PIN.txt (not shipped) |
+| v0.5.0-rc2 | 8a760d18a3a87cdb8a33c701d74988c562813bab | 3c32ae57c682d8dc98a58b7b0e512b2cfb90be90 | d131814896769d72b00472f448a623d7238a31c9540c225a1417cf1ddbb3303b (871077 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.5.0-rc2/PIN.txt (not shipped) |
+
+Rows are added at tag time. A published row is never rewritten; corrections appear
+in the next release's notes. `docs/RELEASE-NOTES-<tag>.md` §"Acceptance pins"
+remains the authority for the gates of that release.
+
+`v0.6.1` is the next release: by the rule above and `MAINTENANCE.md` §4 step 5,
+its row is added by the commit *after* the tag; the tagged tree carries this
+table without a `v0.6.1` row because the archive is built from that tree and
+cannot describe itself.
+
+The rc1 and rc2 rows above record the digests of tarballs built on their own
+day, before the 2026-12-09 identity and content scrubs. Those commits were
+renumbered and their trees rewritten in the same pass, so extracting them
+today does not reproduce those digests: the rows are kept as history, not as a
+claim one can re-run.
+
+**Those two tags do not exist in this repository.** `git tag -l 'v0.5.0-rc*'`
+prints nothing, here and on the remote: the objects the rows name are gone, and
+a release note that says "pin `v0.5.0-rc1`" is asking for a checkout nobody can
+make. The tags that do resolve are the ones `git tag -l` lists; the rc notes are
+kept because they record what was measured, not because they can be installed.

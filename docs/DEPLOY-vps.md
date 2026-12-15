@@ -74,7 +74,7 @@ running kernel and is a separate check.
 
 ## 3. Build and install
 
-Follow [`INSTALL.md`](INSTALL.md) §1.4 for the pinned `v0.6.0` checkout, then
+Follow [`INSTALL.md`](INSTALL.md) §1.4 for the pinned `v0.6.1` checkout, then
 §2–§4: create the `_awgbuild` account, run `doas sh install.sh --check`, then
 `--tools-only` followed by `--kernel-only`, and reboot. `git` is the only package
 you install by hand. Older pins had their own behaviour and are kept here as
@@ -115,15 +115,19 @@ Keep the console reachable: with `ddb.panic=1` a panic leaves the machine in
 
 ## 5. Firewall
 
-`install.sh` prints the MSS rule and leaves `/etc/pf.conf` alone. A minimal
-policy fragment for a VPN endpoint (merge into the existing reviewed policy;
-do not overwrite administrator rules or management access):
+`install.sh` prints the MSS rule derived from the tunnel `MTU` it reads out of
+`/etc/amnezia/amneziawg/*.conf` (`max-mss = MTU - 40`, smallest MTU when there
+are several) and leaves `/etc/pf.conf` alone. A minimal policy fragment for a
+VPN endpoint (merge into the existing reviewed policy; do not overwrite
+administrator rules or management access) — here for a 3.1-full tunnel with
+MTU 1080:
 
 ```
 set skip on lo
 scrub in all
 
-match on awg scrub (max-mss 1380)
+# Clamp TCP MSS to awg MTU (1080 - 40 = 1040)
+match on awg scrub (max-mss 1040)
 
 block return log
 pass in on egress proto udp to (egress) port 51820
@@ -138,8 +142,11 @@ doas rcctl enable pf
 
 Adjust the port to what the tunnel uses and keep `22` reachable; if you move
 ssh to another port, change both the rule and `sshd_config` in one session over
-the console, not over ssh. The resolver pass and its ordering rule, and the MTU
-caveat for 3.1 profiles, are in [`INSTALL.md`](INSTALL.md) §7.2–§7.3.
+the console, not over ssh. `1380` is only the legacy 1420-MTU assumption and is
+too high for a padded 3.1 profile — derive the clamp from the generated
+config's MTU (1200 → 1160, 1080 → 1040, 1012 → 972). The resolver pass and its
+ordering rule, and the MTU caveat for 3.1 profiles, are in
+[`INSTALL.md`](INSTALL.md) §7.2–§7.3.
 
 ## 6. Tunnel
 

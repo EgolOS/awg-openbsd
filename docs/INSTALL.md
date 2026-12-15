@@ -13,45 +13,52 @@ test VPS, and every limit is listed in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md).
 
 | Thing | Value |
 |---|---|
-| Documentation pin | public tag `v0.6.0` (this page was written against `v0.5.0`, `21554c6`; §0.1 says which parts were re-measured) |
+| Documentation pin | public tag `v0.6.1` (the native measurements came from `v0.5.0`, `21554c6`; §0.1 says which parts were re-measured) |
 | Target OS | OpenBSD 8.0 amd64 (7.9 is compile-only history, not installer/runtime support) |
 | Installer | `install.sh` in the repository root |
 | Tunnel tools | `awg-quick`, `awg-config-gen`, `awg-setup` — Go binaries from `make go-build`; patched `ifconfig(8)`, optional `awgctl` |
 | What this tag repairs | `--all` completes (KI-01/KI-02/KI-03), and the tunnel tools are independent ISC programs rather than the GPL bash tool — §3.3 |
 
-### 0.1 What `v0.6.0` changed in the measurements on this page
+### 0.1 What `v0.6.1` changed in the measurements on this page
 
-The end-to-end run behind §0's "what was measured" was made at `v0.5.0`. Between
-that tag and this one the **tunnel tools became Go binaries**; the kernel,
-`ifconfig`, `awgctl`, PF handling and the installer's transaction are unchanged.
+The full end-to-end run behind §0's "what was measured" was made at `v0.5.0`.
+Since then the **tunnel tools became Go binaries** (`v0.6.0`), and `v0.6.1` fixes
+the IPv4 `/32` route syntax in `awg-quick`, dual-stack/NAT66/DNS rendering in
+`awg-config-gen`, the PF MSS suggestion in `install.sh` (now derived from the
+tunnel MTU instead of fixed), and the operator docs. The kernel, `ifconfig`,
+`awgctl` and the installer's transaction are unchanged; the change inside
+`install.sh` is limited to computing the suggested PF `max-mss` value.
 
 So, at this tag:
 
 - **Still measured end to end:** the kernel/`ifconfig`/`awgctl` transaction, the
   reboot, `--uninstall`, and the rollback pair — the `v0.5.0` record stands,
   because the code that performs it did not change.
-- **Newly measured at this tag:** parity against the Python originals (23
-  recorded cases, 6 detection plans, 74 generator invocations), `make check`
-  including `check-go`, the archive gate that refuses a non-OpenBSD binary, and
-  the installed Go tools running on the lab host without invoking Python.
+- **Newly measured at this tag:** Go/Python parity (23 recorded cases, 6
+  detection plans), the generator golden (91 invocations), `make check`
+  including `check-go`, the export gates (`make check` in the public tree), and
+  the `v0.6.1` tunnel fix deployed on a live OpenBSD 8.0 host: the new
+  `awg-quick` brought `awg0` up without `Table = off`, and a client carried
+  IPv4, IPv6 and DNS traffic.
 - **Not measured at this tag:** `install.sh --all` end to end on a freshly
-  installed OpenBSD host with the Go binaries. The packaging step differs from
-  `v0.5.0` (§3.3), and that is the step a fresh run would exercise. Treat it as
-  *not run*, not as a pass.
+  installed OpenBSD host with the `v0.6.0`/`v0.6.1` changes. The packaging step
+  changed in `v0.6.0` and the PF MSS helper changed in `v0.6.1`; a fresh run
+  would exercise both. Treat it as *not run*, not as a pass.
 
 Two things about this release are easy to confuse, and the difference decides
 what you may believe:
 
 - **What was measured end to end:** `install.sh --check` → `--all` → reboot →
-  `--uninstall` on a real host, from the release-candidate archive listed in
-  `RELEASE-PINS.md`, with the rollback pair present at every step. The installer,
-  kernel, `ifconfig` and `awgctl` in this tag match that archive; only the
-  tunnel-tool packaging step differs. The record, with the log each number
-  comes from, is [What was measured](https://github.com/EgolOS/awg-openbsd/releases/tag/v0.5.0).
-- **What was not:** the rewritten `awg-quick` carried no traffic in that cycle
-  (one control-plane run, one host), `--rollback` has not been exercised on a
-  real host, and the suite has never run on OpenBSD. Those are *not run*, which
-  is not a pass.
+  `--uninstall` on a real host, from the `v0.5.0` release-candidate archive
+  listed in [`RELEASE-PINS.md`](RELEASE-PINS.md), with the rollback pair present
+  at every step. The kernel, `ifconfig` and `awgctl` in this tag match that
+  archive; `v0.6.0` changed the tunnel-tool packaging and `v0.6.1` changed the
+  PF MSS suggestion helper and the tunnel fixes listed above. The record, with
+  the log each number comes from, is
+  [What was measured](https://github.com/EgolOS/awg-openbsd/releases/tag/v0.5.0).
+- **What was not:** a fresh `--all` install with the `v0.6.0`/`v0.6.1` tools,
+  `--rollback` on a real host, and the suite on OpenBSD. Those are *not run*,
+  which is not a pass.
 
 Consequences you must carry with you:
 
@@ -70,8 +77,8 @@ Consequences you must carry with you:
    [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md).
 
 Verify the tree before you run anything: `git rev-parse HEAD` must equal the
-`v0.6.0` row in `RELEASE-PINS.md`, and
-`sha256 -C MANIFEST.sha256` prints 360 `OK` lines. A checkout that fails either
+`v0.6.1` row in [`RELEASE-PINS.md`](RELEASE-PINS.md), and
+`sha256 -C MANIFEST.sha256` prints 84 `OK` lines. A checkout that fails either
 check is not this release, and nothing below applies to it. The archive on the
 release page carries the same manifest, so the tag and the tarball install the
 same bytes, byte for byte.
@@ -213,12 +220,15 @@ the default branch. `git` is not in the base system:
 doas pkg_add git
 git clone https://github.com/EgolOS/awg-openbsd
 cd awg-openbsd
-git -c advice.detachedHead=false checkout --detach v0.6.0
+git -c advice.detachedHead=false checkout --detach v0.6.1
 ```
 
 The tag's commit object and the archive's `sha256` are recorded in
-`RELEASE-PINS.md`, which is the table this page is checked
-against: compare your `git rev-parse HEAD` with the row for `v0.6.0`. `--detach`
+[`RELEASE-PINS.md`](RELEASE-PINS.md), which is the table this page is checked
+against: compare your `git rev-parse HEAD` with the row for `v0.6.1` once the
+post-tag commit that adds it is on `main` (the archive is built from the tagged
+tree, so its row is added by the commit after the tag; `MAINTENANCE.md` §4
+step 5). `--detach`
 pins you to the commit instead of a branch that can move under you. Stay in this
 directory for §2–§9.
 
@@ -316,9 +326,10 @@ Tools installed. Place your config:
 Then: awg-quick up <name>
 ```
 
-The run also prints the MSS suggestion and leaves `/etc/pf.conf` untouched
-unless you pass `--pf` (§7). If it stops, read the `ERROR:` line; the full log
-path is printed at the end of every run.
+The run also prints the MSS suggestion — derived from the tunnel `MTU` in the
+configs it finds — and leaves `/etc/pf.conf` untouched unless you pass `--pf`
+(§7). If it stops, read the `ERROR:` line; the full log path is printed at the
+end of every run.
 
 ### 3.2 Kernel second (reboot required)
 
@@ -675,15 +686,24 @@ echo 'net.inet6.ip6.forwarding=1' | doas tee -a /etc/sysctl.conf
 
 ### 7.2 Firewall: merge, never replace
 
-`install.sh` prints `match on awg scrub (max-mss 1380)` and leaves
-`/etc/pf.conf` alone. A minimal full-tunnel fragment, to be **merged into your
-existing reviewed policy**:
+`install.sh` reads the tunnel `MTU` from the `[Interface]` section of the
+configs in `/etc/amnezia/amneziawg/*.conf` and prints the MSS clamp derived
+from the smallest of them — `max-mss = MTU - 40` — leaving `/etc/pf.conf`
+alone. On a host whose only config is a 3.1-full tunnel (MTU 1080) it prints:
+
+```text
+match on awg scrub (max-mss 1040)
+```
+
+A minimal full-tunnel fragment, to be **merged into your existing reviewed
+policy**:
 
 ```text
 set skip on lo
 scrub in all
 
-match on awg scrub (max-mss 1380)
+# Clamp TCP MSS to awg MTU (1080 - 40 = 1040)
+match on awg scrub (max-mss 1040)
 
 block return log
 pass in on egress proto udp to (egress) port 51820
@@ -693,9 +713,18 @@ pass out on egress inet from (awg:network) to any nat-to (egress)
 
 - Keep your management access (`22` here) reachable, and keep the tunnel's UDP
   port open on the outside.
-- `match on awg scrub (max-mss 1380)` assumes a legacy tunnel MTU of 1420.
-  A 3.1 profile with `S4` and content padding carries more per packet and needs
-  a lower MTU first, then an MSS derived from it; `1380` is too large there.
+- The clamp is derived, not fixed: `minimal`/`legacy` profiles land on MTU 1200
+  (`max-mss 1160`), a 3.1 profile with `S4` and content padding on MTU 1080
+  (`max-mss 1040`), `max` on MTU 1012 (`max-mss 972`). With several configs the
+  **smallest** MTU wins, because the rule matches every `awg` interface.
+- `1380` is only the legacy 1420-MTU assumption. It is too high for every
+  padded profile and leaves the PMTU problem in place, so do not copy it from
+  an old guide: generate the tunnel config first, then derive the clamp.
+- `--pf` inserts the derived rule (with its arithmetic in a comment) into
+  `${PF_CONF_FILE:-/etc/pf.conf}` after `set skip`, backs the file up to
+  `.awg.bak`, and rolls back if `pfctl -nf` rejects it. If no config with an
+  MTU exists yet it writes nothing and says so — rerun once the config is in
+  place. An existing awg `max-mss` rule is never duplicated.
 - Never overwrite `/etc/pf.conf` with this fragment. If the host has no policy
   yet, write a complete policy, check it, and keep a copy.
 

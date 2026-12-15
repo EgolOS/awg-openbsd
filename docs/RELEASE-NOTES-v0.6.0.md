@@ -65,8 +65,8 @@ plan.
   (5 713 626 bytes), built from the tagged tree by
   `tools/create-release-archive.sh`; every staged tool reports
   `ELF 64-bit LSB executable, x86-64, version 1 (OpenBSD)`.
-- **Manifest:** `MANIFEST.sha256` inside it lists 360 files.
-- **Recorded in:** `RELEASE-PINS.md`, by the commit after the
+- **Manifest:** `MANIFEST.sha256` inside it lists 82 files.
+- **Recorded in:** [`RELEASE-PINS.md`](RELEASE-PINS.md), by the commit after the
   tag — the archive is built from the tagged tree, so the row cannot be inside
   the archive it describes.
 

@@ -8,6 +8,50 @@ tested as a unit.
 Findings are numbered (`AWG-0xx`) and tracked with state and regression test in
 [`docs/SECURITY-AUDIT.md`](docs/SECURITY-AUDIT.md).
 
+## [v0.6.1] — 2026-12-15
+
+Fix release on the `v0.6.0` tree. The kernel, patched `ifconfig`, `awgctl` and
+the installer transaction are unchanged; route setup, config generation, the
+PF MSS derivation and the operator documentation are fixed.
+
+- **`awg-quick` routes an IPv4 `/32` peer as a host route.** OpenBSD `route(8)`
+  rejects `-net <addr>/32 -link -iface` with `route: netmask missing`; the tool
+  now emits `route add -host <addr> -link -iface <iface>` and the mirrored
+  delete. Other prefixes and the endpoint host route are unchanged; IPv6 `/128`
+  keeps its existing form, which native `route(8)` accepts.
+- **Client keepalive is a scalar.** `3.1-full` and `max` client files now carry
+  `PersistentKeepalive = 25` (the lower bound of the profile range), because
+  `awg-quick` and the official client refuse `25-35` in a client file. The 3.1
+  server command list keeps `awgpka 25-35`, and a malformed `--keepalive` value
+  is still refused.
+- **Dual-stack peers are complete.** `server.conf` `[Peer] AllowedIPs` now
+  carries both the v4 and v6 CIDR, and the manifest peer records `address6` and
+  `allowed_ip6` (omitted for single-stack peers, so those manifests stay
+  byte-identical). `peer` claims an existing peer's v6 address, preserves its
+  v6 fields, and allocates the next free v6 address to the new peer instead of
+  reusing `::2`.
+- **NAT66 is explicit.** `awg-config-gen new` accepts `--nat6 <global-ipv6>`
+  and emits `match out on egress inet6 ... nat-to <address>`. Without the flag
+  no active inet6 `nat-to` rule is emitted, because OpenBSD resolves
+  `(egress:0)` to the link-local address; the PF snippet explains the flag.
+  `--nat6` refuses IPv4, IPv4-mapped, zoned, link-local, ULA, site-local,
+  loopback, multicast and unspecified addresses, and a v6 tunnel subnet is
+  required. Go and the Python parity oracle agree.
+- **Per-family DNS protection.** In resolver mode the PF snippet emits the
+  per-peer `{ 53, 853 }` block for every peer family, even when the resolver
+  list has only one family's address (`--dns none` is unchanged).
+- **The PF MSS clamp follows the tunnel MTU.** `install.sh` derives
+  `max-mss = MTU - 40` from the smallest `MTU =` in
+  `/etc/amnezia/amneziawg/*.conf` (3.1-full 1080 → 1040, 1200 → 1160) and
+  recognises existing directional or numbered awg clamps instead of adding a
+  second one. `PF_CONF_FILE` is honoured for reads and writes.
+- **Documentation.** The generator guide calls the public `build/awg-config-gen`
+  path (built by `make go-build`) and uses the installer path for the host
+  binary; `INSTALL.md` and `DEPLOY-vps.md` show the derived MSS rule; KI-06 is
+  closed; `docs/RELEASE-PINS.md` is exported so the release-pin references in
+  the shipped docs resolve. Release notes for `v0.6.1` are in
+  [`docs/RELEASE-NOTES-v0.6.1.md`](docs/RELEASE-NOTES-v0.6.1.md).
+
 ## [v0.6.0] — 2026-12-10
 
 The three commands the target host runs — `awg-quick`, `awg-config-gen` and

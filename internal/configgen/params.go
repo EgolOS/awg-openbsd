@@ -21,14 +21,17 @@ type MTUInfo struct {
 
 // Params holds all generation parameters.
 type Params struct {
-	Profile       string
-	Name          string
-	Iface         string
-	Port          int
-	Endpoint      string
-	PathMTU       int
-	DualStack     bool
-	Subnets       []netip.Prefix
+	Profile   string
+	Name      string
+	Iface     string
+	Port      int
+	Endpoint  string
+	PathMTU   int
+	DualStack bool
+	Subnets   []netip.Prefix
+	// NAT6 is the operator's global IPv6 address for NAT66. Empty means "emit
+	// no inet6 nat-to rule at all": see PFSnippet for why.
+	NAT6          string
 	DNS           []string
 	DNSLine       string
 	DNSNone       bool
@@ -54,6 +57,7 @@ type ParamsArgs struct {
 	PathMTU       int
 	DualStack     bool
 	Subnet        []string
+	NAT6          string
 	DNS           []string
 	NoDNS         bool
 	AllowedIPs    []string
@@ -140,6 +144,14 @@ func NewParams(args *ParamsArgs) (*Params, error) {
 
 	if p.DualStack && !hasIPv6Subnet(p.Subnets) {
 		return nil, refuse("--dual-stack needs an IPv6 tunnel subnet: pass a second --subnet <v6-prefix> (a ULA such as fd00:dead:beef:1::/64 is the usual choice). Nothing is invented here -- an invented prefix would be a second routing decision the operator never made.")
+	}
+
+	p.NAT6, err = parseNAT6(args.NAT6)
+	if err != nil {
+		return nil, err
+	}
+	if p.NAT6 != "" && !hasIPv6Subnet(p.Subnets) {
+		return nil, refuse("--nat6 needs an IPv6 tunnel subnet: pass --dual-stack with a v6 --subnet <prefix>, so there is tunnel v6 traffic for the rule to rewrite")
 	}
 
 	requested := append([]string{}, args.DNS...)
@@ -304,6 +316,53 @@ func hasIPv6Subnet(subnets []netip.Prefix) bool {
 		}
 	}
 	return false
+}
+
+// parseNAT6 validates the explicit NAT66 source address, returning it in its
+// canonical form ("" when the flag was not given).
+//
+// OpenBSD's `(egress:0)' in an inet6 rule picks the interface's first IPv6
+// address, which is the link-local one, so a generated NAT66 rule that used it
+// rewrote the tunnel subnet to an address nothing on the internet can route a
+// reply back to: it looked like NAT66 and carried no traffic. The operator's
+// global address is the only honest input, and it is refused here rather than
+// emitted for a host to fail on silently.
+//
+// Documentation-range addresses (2001:db8::/32) are accepted on purpose: they
+// are what the docs and the golden matrix use, and they are ordinary global
+// unicast as far as pf is concerned. Python's ipaddress calls them private,
+// which is why this rule names the ULA block instead of asking "is it global?".
+func parseNAT6(value string) (string, error) {
+	text := strings.TrimSpace(value)
+	if text == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(text, '%') {
+		return "", refuse("--nat6 %s is zoned: a scoped address names a link, and NAT66 needs the global source the tunnel subnet is rewritten to", pyRepr(text))
+	}
+	addr, err := netip.ParseAddr(text)
+	if err != nil {
+		return "", refuse("--nat6 %s is not an IP address; NAT66 needs the egress host's global IPv6 address (for example 2001:db8::1)", pyRepr(text))
+	}
+	if !addr.Is6() || addr.Is4In6() {
+		return "", refuse("--nat6 %s is an IPv4 address; NAT66 needs the egress host's global IPv6 address", pyRepr(text))
+	}
+	siteLocalPrefix := netip.MustParsePrefix("fec0::/10")
+	switch {
+	case addr.IsUnspecified():
+		return "", refuse("--nat6 %s is the unspecified address (::); NAT66 needs the egress host's global IPv6 address", pyRepr(text))
+	case addr.IsLoopback():
+		return "", refuse("--nat6 %s is the loopback address; NAT66 needs the egress host's global IPv6 address", pyRepr(text))
+	case addr.IsMulticast():
+		return "", refuse("--nat6 %s is a multicast address; NAT66 needs the egress host's global IPv6 address", pyRepr(text))
+	case addr.IsLinkLocalUnicast(), addr.IsLinkLocalMulticast(), addr.IsInterfaceLocalMulticast():
+		return "", refuse("--nat6 %s is link-local: that is the address OpenBSD's (egress:0) inet6 picks, and nothing can route a reply back to it; pass the egress host's global IPv6 address", pyRepr(text))
+	case siteLocalPrefix.Contains(addr):
+		return "", refuse("--nat6 %s is a deprecated site-local (fec0::/10) address; NAT66 needs the egress host's global IPv6 address", pyRepr(text))
+	case addr.IsPrivate():
+		return "", refuse("--nat6 %s is a ULA (fc00::/7) address; NAT66 needs the egress host's global IPv6 address, because a ULA is not routed on the internet", pyRepr(text))
+	}
+	return addr.String(), nil
 }
 
 func containsKey(m map[string]string, key string) bool {

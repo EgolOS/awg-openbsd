@@ -2986,14 +2986,88 @@ setup_confdir() {
 
 # ── 7. pf MSS clamping ────────────────────────────────────────────────────────
 
+# awg_tunnel_mtu: the tunnel MTU the awg configs actually declare, as the
+# smallest `MTU = <n>` found in an [Interface] section of
+# $AWG_CONF_DIR/*.conf. The pf rule is written for `match on awg` — every awg
+# interface — so the smallest MTU is the one the clamp must respect. Prints
+# nothing when no config carries a usable MTU: a hardcoded fallback would be
+# wrong for every profile the generator produces (3.1 padding derives 1080,
+# max derives 1012), and a clamp that is too high silently does nothing.
+awg_tunnel_mtu() {
+    local conf value smallest=""
+
+    for conf in "$AWG_CONF_DIR"/*.conf; do
+        [ -f "$conf" ] || continue
+        value=$(awk '
+            /^[[:space:]]*\[/ {
+                in_interface = ($0 ~ /^[[:space:]]*\[[Ii]nterface\]/)
+                next
+            }
+            in_interface && /^[[:space:]]*[Mm][Tt][Uu][[:space:]]*=/ {
+                v = $0
+                sub(/^[^=]*=[[:space:]]*/, "", v)
+                sub(/[[:space:]]*(#.*)?$/, "", v)
+                if (v ~ /^[0-9]+$/ && v + 0 > 0) { printf "%d\n", v + 0; exit }
+            }
+        ' "$conf" 2>/dev/null)
+        [ -n "$value" ] || continue
+        if [ -z "$smallest" ] || [ "$value" -lt "$smallest" ]; then
+            smallest=$value
+        fi
+    done
+
+    if [ -n "$smallest" ]; then
+        printf '%s\n' "$smallest"
+    fi
+    return 0
+}
+
+# mss_from_mtu MTU: the generator's own formula, MTU - 40 (20 IP + 20 TCP).
+# Prints the MSS, or nothing when MTU is absent, non-numeric or too small to
+# leave a positive clamp.
+mss_from_mtu() {
+    case ${1:-} in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    [ "$1" -gt 40 ] || return 0
+    printf '%s\n' $(( $1 - 40 ))
+}
+
 setup_pf_mss() {
     step "pf MSS clamping for awg interfaces"
 
-    local PF_CONF=/etc/pf.conf
-    local RULE='match on awg scrub (max-mss 1380)'
+    local PF_CONF=$PF_CONF_FILE
+    local MTU MSS RULE="" COMMENT="" existing
 
-    if grep -q 'max-mss.*1380' "$PF_CONF" 2>/dev/null; then
+    MTU=$(awg_tunnel_mtu)
+    MSS=$(mss_from_mtu "$MTU")
+    if [ -n "$MSS" ]; then
+        RULE="match on awg scrub (max-mss $MSS)"
+        COMMENT="# Clamp TCP MSS to awg MTU ($MTU - 40 = $MSS)"
+    fi
+
+    if [ -z "$RULE" ]; then
+        log "No tunnel MTU found in $AWG_CONF_DIR/*.conf — not suggesting a numeric clamp."
+        log "Generate the tunnel config first (awg-config-gen), then set"
+        log "  max-mss = tunnel MTU - 40"
+        log "e.g. MTU 1080 (3.1-full padding) -> max-mss 1040; MTU 1200 (minimal/legacy) -> 1160."
+        log "A legacy 1380 assumed a 1420 MTU and is too high for every padded profile."
+        if [ "$EDIT_PF" = yes ]; then
+            log "NOTICE: --pf was requested but nothing was written to $PF_CONF — rerun --pf once the config exists."
+        fi
+        return 0
+    fi
+
+    # Never add a second clamp. An exact match is idempotent; a different awg
+    # clamp is the operator's reviewed policy and is left alone, with the
+    # derived value reported so the difference is visible.
+    if grep -Fqx "$RULE" "$PF_CONF" 2>/dev/null; then
         log "pf MSS clamp already present in $PF_CONF"
+        return
+    fi
+    existing=$(grep -E '^[[:space:]]*match([[:space:]]+(in|out))?[[:space:]]+on[[:space:]]+awg[0-9]*[[:space:]].*max-mss[[:space:]]+[0-9]+' "$PF_CONF" 2>/dev/null | head -n 1) || existing=""
+    if [ -n "$existing" ]; then
+        log "pf already clamps awg MSS: $existing — leaving it untouched (derived for this host: $RULE)"
         return
     fi
 
@@ -3011,13 +3085,13 @@ setup_pf_mss() {
     log "Adding MSS clamp rule to $PF_CONF"
     cp -p "$PF_CONF" "$PF_CONF.awg.bak"
     if grep -q '^set skip' "$PF_CONF"; then
-        awk -v rule="$RULE" '
+        awk -v rule="$RULE" -v comment="$COMMENT" '
             /^set skip/ { print; found=1; next }
-            found && !/^set skip/ { print "\n# Clamp TCP MSS to awg MTU (1420 - 40 = 1380)"; print rule; found=0 }
+            found && !/^set skip/ { print ""; print comment; print rule; found=0 }
             { print }
         ' "$PF_CONF" > "$PF_CONF.tmp" && mv "$PF_CONF.tmp" "$PF_CONF"
     else
-        { printf '# Clamp TCP MSS to awg MTU (1420 - 40 = 1380)\n%s\n\n' "$RULE"; cat "$PF_CONF"; } > "$PF_CONF.tmp" \
+        { printf '%s\n%s\n\n' "$COMMENT" "$RULE"; cat "$PF_CONF"; } > "$PF_CONF.tmp" \
             && mv "$PF_CONF.tmp" "$PF_CONF"
     fi
 

@@ -38,6 +38,7 @@ func CmdPeer(manifestPath, peerName, peerAddress, outdir, seed string) error {
 		PathMTU:       getInt(manifest, "path_mtu"),
 		DualStack:     getBool(manifest, "dual_stack"),
 		Subnet:        getStringSlice(manifest, "subnets"),
+		NAT6:          getString(manifest, "nat6"),
 		DNS:           getStringSlice(manifest, "dns"),
 		NoDNS:         getString(manifest, "dns_mode") == "none",
 		AllowedIPs:    getStringSlice(manifest, "allowed_ips"),
@@ -123,6 +124,11 @@ func CmdPeer(manifestPath, peerName, peerAddress, outdir, seed string) error {
 		addrStr := peer["address"].(string)
 		addr := strings.Split(addrStr, "/")[0]
 		p.Allocator.claim(addr, fmt.Sprintf("existing peer %s", peer["name"]))
+		// Claim existing peer's IPv6 address too if present (dual-stack)
+		if v6, ok := peer["address6"].(string); ok && v6 != "" {
+			addr6 := strings.Split(v6, "/")[0]
+			p.Allocator.claim(addr6, fmt.Sprintf("existing peer %s", peer["name"]))
+		}
 	}
 
 	serverAddrRaw := getString(manifest["server"].(map[string]any), "address")
@@ -147,6 +153,14 @@ func CmdPeer(manifestPath, peerName, peerAddress, outdir, seed string) error {
 			"address":    oldPeer["address"],
 			"allowed_ip": oldPeer["allowed_ip"],
 			"psk":        "",
+		}
+		// Preserve IPv6 fields for dual-stack peers (only when present so
+		// single-stack output stays byte-identical)
+		if v6, ok := oldPeer["address6"].(string); ok && v6 != "" {
+			peer["address6"] = v6
+		}
+		if v6, ok := oldPeer["allowed_ip6"].(string); ok && v6 != "" {
+			peer["allowed_ip6"] = v6
 		}
 		// Find PSK from server config
 		for _, section := range cfg.Peers {

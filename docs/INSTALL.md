@@ -80,8 +80,10 @@ Verify the tree before you run anything: `git rev-parse HEAD` must equal the
 `v0.6.1` row in [`RELEASE-PINS.md`](RELEASE-PINS.md), and
 `sha256 -C MANIFEST.sha256` prints 84 `OK` lines. A checkout that fails either
 check is not this release, and nothing below applies to it. The archive on the
-release page carries the same manifest, so the tag and the tarball install the
-same bytes, byte for byte.
+release page carries those same sources plus the three prebuilt `build/` tools;
+its `MANIFEST.sha256` lists 87 files, so every source file at the tag is
+byte-identical to its copy in the tarball, and the three binaries are pinned in
+the same manifest.
 
 Where a command below prints a pin, it is this page's pin: if it prints anything
 else, stop — no command here has been checked against that tree.

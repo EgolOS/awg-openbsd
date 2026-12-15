@@ -60,9 +60,18 @@ generation, NAT66 handling, the PF MSS guidance and peer allocation.
 
 ## Acceptance pins
 
-The tag, release commit, tree and archive digest are recorded in
-[`RELEASE-PINS.md`](RELEASE-PINS.md) when `v0.6.1` is tagged. The archive is
-built from the tagged tree, so its digest cannot be a row inside that tree.
+- **Tag:** `v0.6.1` → commit `817bddc2f4e8160bc168aed3883b48ea5048b431`, tree
+  `225870556b6c29f98247fea6a713225ef7c45217`.
+- **Archive:** sha256
+  `bc0f8cbfc524fe31d733b607fece6f738f94380ee213e91351683725d8e2cd9c`
+  (4 978 603 bytes), built from the tagged tree by
+  `tools/create-release-archive.sh`; every staged tool reports
+  `ELF 64-bit LSB executable, x86-64, version 1 (OpenBSD)`.
+- **Manifest:** `MANIFEST.sha256` inside it lists 87 files (the 84 source rows
+  at the tag plus the three `build/` binaries).
+- **Recorded in:** [`RELEASE-PINS.md`](RELEASE-PINS.md), by the commit after the
+  tag — the archive is built from the tagged tree, so the row cannot be inside
+  the archive it describes.
 
 ## Install
 

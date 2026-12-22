@@ -19,7 +19,7 @@ import (
 const (
 	versionBanner = "awg-setup -- first-device wizard for AmneziaWG on OpenBSD (IPv4 split). (go)"
 	usageText     = `usage: awg-setup [--endpoint IPv4] [--device IFACE] [--name DEVICE]
-                 [--status] [--help]
+                 [--detect-public-ip] [--status] [--help]
 
 First-device wizard for AmneziaWG on OpenBSD (IPv4 split), run as root.  With
 no arguments the endpoint and the egress device are asked interactively; both
@@ -33,9 +33,10 @@ An empty answer at either question means "detect it": the endpoint is the
 default egress interface's only globally routable IPv4 address, and the egress
 device is the single interface the IPv4 default route leaves through.  A host
 whose egress address is private or CGNAT cannot learn its public IPv4 address
-from its interfaces, so it is asked for --endpoint instead.  Detection reads
-only the read-only probes below: it makes no network call and runs no new
-command.
+from its interfaces, so it is asked for --endpoint instead.  With
+--detect-public-ip, an empty endpoint answer may fall back to one HTTPS echo
+request (see below).  Without that flag detection reads only the read-only
+probes below: it makes no network call and runs no new command.
 
 When that managed state already exists the wizard adds a device instead: the
 tunnel (subnet, port, endpoint, split/no-DNS choice) is inherited from the
@@ -56,6 +57,12 @@ confirmation, needs no TTY, changes nothing and prints no key material.
                    never guessed and never resolved
   --device IFACE   egress interface that owns the single IPv4 default route
   --name DEVICE    name of the device to add (existing managed state only)
+  --detect-public-ip
+                   on an empty endpoint answer, when the only egress IPv4
+                   address is not globally routable, learn the public IPv4
+                   address from one HTTPS GET to api4.ipify.org (fixed host,
+                   IPv4 only, 2-second total limit, no redirects, proxy,
+                   retry or fallback); failure exits 2 before any write
   --status         read-only status of the managed tunnel and its devices
   --help           print this text and exit
 
@@ -98,11 +105,12 @@ const (
 )
 
 type parsedArgs struct {
-	endpoint string
-	device   string
-	name     string
-	nameSet  bool
-	status   bool
+	endpoint       string
+	device         string
+	name           string
+	nameSet        bool
+	status         bool
+	detectPublicIP bool
 }
 
 func main() {
@@ -183,11 +191,11 @@ func run(argv []string) int {
 			fmt.Fprintf(os.Stdout, "%s\n", setup.StaleStateLine(setup.StateRoot))
 			return classification.Code
 		}
-		return runAddDevice(probes, args.name, args.nameSet, args.endpoint, args.device)
+		return runAddDevice(probes, args.name, args.nameSet, args.endpoint, args.device, args.detectPublicIP)
 	}
 
 	// First-device path: validate --endpoint and --device
-	return runFirstDevice(probes, args.endpoint, args.device, args.name, args.nameSet)
+	return runFirstDevice(probes, args.endpoint, args.device, args.name, args.nameSet, args.detectPublicIP)
 }
 
 // parseArgs parses the five options exactly as the Python oracle does.
@@ -241,6 +249,12 @@ func parseArgs(argv []string) (parsedArgs, error) {
 			args.name = strings.TrimPrefix(arg, "--name=")
 			args.nameSet = true
 			index++
+		} else if arg == "--detect-public-ip" {
+			if args.detectPublicIP {
+				return args, fmt.Errorf("--detect-public-ip given twice")
+			}
+			args.detectPublicIP = true
+			index++
 		} else if arg == "--status" {
 			if args.status {
 				return args, fmt.Errorf("--status given twice")
@@ -252,8 +266,11 @@ func parseArgs(argv []string) (parsedArgs, error) {
 		}
 	}
 
-	if args.status && (args.endpoint != "" || args.device != "" || args.name != "") {
+	if args.status && (args.endpoint != "" || args.device != "" || args.name != "" || args.detectPublicIP) {
 		return args, fmt.Errorf("--status reports the managed state and takes no other argument")
+	}
+	if args.detectPublicIP && args.endpoint != "" {
+		return args, fmt.Errorf("--detect-public-ip and --endpoint cannot be combined")
 	}
 
 	return args, nil
@@ -572,7 +589,7 @@ func diffKeys(a, b map[string]bool) string {
 }
 
 // runFirstDevice handles the first-device wizard path.
-func runFirstDevice(probes setup.ProbeAdapter, endpointArg, deviceArg, nameArg string, nameSet bool) int {
+func runFirstDevice(probes setup.ProbeAdapter, endpointArg, deviceArg, nameArg string, nameSet bool, detectPublicIP bool) int {
 	ctx := context.Background()
 
 	// The oracle's order matters: option sources, then the TTY refusal, then the
@@ -775,14 +792,34 @@ func runFirstDevice(probes setup.ProbeAdapter, endpointArg, deviceArg, nameArg s
 		if err != nil {
 			var detErr *setup.DetectionRefusalError
 			if errors.As(err, &detErr) {
-				fmt.Fprintf(os.Stdout, "%s\n", detErr.Message)
-				return detErr.Code
+				// KI-25 opt-in fallback: only the single non-global IPv4
+				// address case can use the HTTPS echo.  Multiple addresses,
+				// no address and link-local-only terms keep their old
+				// refusals and make no network call.
+				if detectPublicIP && len(addrs) == 1 && !setup.IsGlobalEndpoint(addrs[0]) {
+					public, echoErr := publicIPFetch(ctx)
+					if echoErr == nil && (!public.Is4() || !setup.IsGlobalEndpoint(public)) {
+						echoErr = publicIPFailuref("response is not a single globally routable IPv4 address")
+					}
+					if echoErr != nil {
+						fmt.Fprintf(os.Stdout, "awg-setup: cannot detect the public IPv4 endpoint: the only IPv4 address on %s is %s, which is not globally routable, and the HTTPS echo request to %s failed (%s); pass --endpoint with the public address, or type it at the prompt.\n",
+							egressDevice, addrs[0], publicIPServiceURL, echoErr)
+						return exitUsage
+					}
+					endpoint = public
+					endpointSource = publicIPSource
+				} else {
+					fmt.Fprintf(os.Stdout, "%s\n", detErr.Message)
+					return detErr.Code
+				}
+			} else {
+				fmt.Fprintf(os.Stdout, "awg-setup: inconsistent state: cannot derive endpoint (%s)\n", err)
+				return exitInconsistent
 			}
-			fmt.Fprintf(os.Stdout, "awg-setup: inconsistent state: cannot derive endpoint (%s)\n", err)
-			return exitInconsistent
+		} else {
+			endpoint = ep
+			endpointSource = src
 		}
-		endpoint = ep
-		endpointSource = src
 	}
 	// No extra gate here: the oracle's validate_endpoint refuses unspecified,
 	// loopback, multicast, link-local and reserved literals, and accepts every
@@ -838,9 +875,14 @@ func runFirstDevice(probes setup.ProbeAdapter, endpointArg, deviceArg, nameArg s
 // runAddDevice plans the next device and, on one confirmation, publishes it.
 // The endpoint, the egress device and the split/no-DNS choice are inherited
 // from the managed state and cannot be re-decided from the command line.
-func runAddDevice(probes setup.ProbeAdapter, nameArg string, nameSet bool, endpointArg, deviceArg string) int {
+func runAddDevice(probes setup.ProbeAdapter, nameArg string, nameSet bool, endpointArg, deviceArg string, detectPublicIP bool) int {
 	stateDir := setup.StateRoot + "/" + setup.StateDirName
 	say := sayStdout
+
+	if detectPublicIP {
+		say(fmt.Sprintf("awg-setup: --detect-public-ip applies only when creating the first device; the endpoint is fixed by the managed state in %s and is not re-decided when a device is added; nothing was applied.", stateDir))
+		return exitUsage
+	}
 
 	// The endpoint and the egress device are inherited from the record; passing
 	// them is a usage error, checked before anything is read or locked, exactly

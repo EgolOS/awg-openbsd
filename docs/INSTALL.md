@@ -13,13 +13,13 @@ test VPS, and every limit is listed in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md).
 
 | Thing | Value |
 |---|---|
-| Documentation pin | public tag `v0.6.2` (native lab measurements 2026-12-22; the earlier field measurements came from `v0.5.0`, `21554c6`; §0.1 says what was re-measured) |
+| Documentation pin | public tag `v0.6.2.1` (native lab measurements 2026-12-22; the earlier field measurements came from `v0.5.0`, `21554c6`; §0.1 says what was re-measured) |
 | Target OS | OpenBSD 8.0 amd64 (7.9 is compile-only history, not installer/runtime support) |
 | Installer | `install.sh` in the repository root |
 | Tunnel tools | `awg-quick`, `awg-config-gen`, `awg-setup` — Go binaries from `make go-build`; patched `ifconfig(8)`, optional `awgctl` |
-| What this tag repairs | `--all` completes (KI-01/KI-02/KI-03), the kernel and `awgctl` hardening, the Go tool parity gaps and the installer/documentation residuals listed in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md) |
+| What this tag repairs | `--all` completes (KI-01/KI-02/KI-03), the kernel and `awgctl` hardening, the Go tool parity gaps and the installer/documentation residuals listed in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md); `v0.6.2.1` adds the opt-in `awg-setup --detect-public-ip` public-address echo (KI-25) |
 
-### 0.1 What `v0.6.2` changed in the measurements on this page
+### 0.1 What `v0.6.2.1` changed in the measurements on this page
 
 The earlier field record was made at `v0.5.0`; the tunnel tools became Go
 binaries at `v0.6.0`; `v0.6.1` fixed IPv4 `/32` route syntax, dual-stack/NAT66
@@ -28,8 +28,11 @@ and index-freelist hardening, effective timing-margin validation, hostname
 endpoint resolution before `unveil`, atomic `SIOCSAWG`, the Go route monitor
 and exclusive DNS backup, generator safety/validation fixes, `awg-setup
 --version`, the installer rollback banner fix and the resolver-pass ordering
-note. See [`RELEASE-NOTES-v0.6.2.md`](RELEASE-NOTES-v0.6.2.md) for the complete
-list.
+note. `v0.6.2.1` is a small patch on that tree: `awg-setup --detect-public-ip`
+offers an opt-in fixed HTTPS echo for a NAT host whose only egress IPv4
+address is not global, and the exported tree carries its new helper. See
+[`RELEASE-NOTES-v0.6.2.1.md`](RELEASE-NOTES-v0.6.2.1.md) and
+[`RELEASE-NOTES-v0.6.2.md`](RELEASE-NOTES-v0.6.2.md) for the complete lists.
 
 So, at this tag:
 
@@ -39,7 +42,11 @@ So, at this tag:
   native timing matrix, hostname/atomic `awgctl` tests, versionless 3.1
   `awgctl up`, and the route-monitor restore/cleanup checks; `--rollback`
   printed the stock banner and the rebooted kernel was `GENERIC.MP#84`; all
-  three `--version` flags exited 0.
+  three `--version` flags exited 0. A same-day follow-up on that guest measured
+  `awg-setup --detect-public-ip` on the NAT egress: the plan named the echo
+  source and the live public address, declined with exit 1 and left the state
+  root absent; flag off refused with exit 2; an outbound TCP/443 PF block
+  failed with exit 2 before any write.
 - **Measured earlier and still relevant:** the kernel/`ifconfig`/`awgctl`
   transaction, reboot, `--uninstall` and rollback pair were exercised end to
   end on a real host at `v0.5.0`; `make check`, the generator golden (91
@@ -74,13 +81,13 @@ Consequences you must carry with you:
    step: keep the console (§1.1) and the backup (§1.3), and do not read this
    page as a validation report for your machine.
 3. **Use the pinned tag.** Verify the tree before you run anything: on the
-   pinned tag (`git checkout --detach v0.6.2`, §1.4), `git rev-parse HEAD` must
-   equal the release commit in the `v0.6.2` row of
+   pinned tag (`git checkout --detach v0.6.2.1`, §1.4), `git rev-parse HEAD` must
+   equal the release commit in the `v0.6.2.1` row of
    [`RELEASE-PINS.md`](RELEASE-PINS.md), and `sha256 -C MANIFEST.sha256` must
    print every line `OK`. If you are on `main` instead, `main` carries
    documentation and pin commits after the tag: compare
-   `git rev-parse v0.6.2^{commit}` with that row and check that
-   `git diff --stat v0.6.2` touches only those docs/pins, because the release
+   `git rev-parse v0.6.2.1^{commit}` with that row and check that
+   `git diff --stat v0.6.2.1` touches only those docs/pins, because the release
    artifacts and their digests describe the tagged tree. A checkout that fails
    either check is not this release.
 4. **The archive on the release page** carries the same sources plus the three
@@ -229,12 +236,12 @@ the default branch. `git` is not in the base system:
 doas pkg_add git
 git clone https://github.com/EgolOS/awg-openbsd
 cd awg-openbsd
-git -c advice.detachedHead=false checkout --detach v0.6.2
+git -c advice.detachedHead=false checkout --detach v0.6.2.1
 ```
 
 The tag's commit object and the archive's `sha256` are recorded in
 [`RELEASE-PINS.md`](RELEASE-PINS.md), which is the table this page is checked
-against: on this detached tag, compare `git rev-parse HEAD` with the `v0.6.2`
+against: on this detached tag, compare `git rev-parse HEAD` with the `v0.6.2.1`
 release commit in that row. The row was added by the post-tag commit on `main`
 (the archive is built from the tagged tree, so its row cannot be inside it;
 `MAINTENANCE.md` §4 step 5), so `main`'s own HEAD may be that later docs/pin

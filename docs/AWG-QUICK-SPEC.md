@@ -1,6 +1,6 @@
 # Specification: `awg-quick` for OpenBSD 8.0
 
-> **Status at `v0.6.2`:** this is the specification the Python implementation
+> **Status at `v0.6.2.1`:** this is the specification the Python implementation
 > (`sbin/awg-quick`, which lives only in the private development repository as
 > the parity oracle and is not part of the exported public tree) was written to.
 > The command the tree ships is the Go port (`cmd/awg-quick`), which is held to

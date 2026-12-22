@@ -8,6 +8,26 @@ tested as a unit.
 Findings are numbered (`AWG-0xx`) and tracked with state and regression test in
 [`docs/SECURITY-AUDIT.md`](docs/SECURITY-AUDIT.md).
 
+## [v0.6.2.1] — 2026-12-22
+
+Patch release on the `v0.6.2` tree. Release notes are in
+[`docs/RELEASE-NOTES-v0.6.2.1.md`](docs/RELEASE-NOTES-v0.6.2.1.md).
+
+- **KI-25 opt-in public IPv4 endpoint detection.** `awg-setup --detect-public-ip`
+  lets an empty endpoint answer fall back to one fixed HTTPS echo
+  (`https://api4.ipify.org/`) only when the egress interface's single IPv4
+  address is not globally routable. The request is IPv4-only, certificate
+  verified, has a 2-second total limit, and never follows redirects, uses a
+  proxy, retries or falls back; failure exits 2 before any write and points at
+  `--endpoint`. The flag is never the default; explicit endpoints and local
+  global addresses make no call. Go tests are in `cmd/awg-setup/public_ip_test.go`
+  and `cmd/awg-setup/ki25_test.go`; the Python oracle mirrors the flag and
+  usage.
+- **Public export carries the new helper.** The export keeps `cmd/*/*.go`
+  (tests stripped), so `cmd/awg-setup/public_ip.go` ships and `make go-build`
+  rebuilds all three tools from the public tree; the patch release notes are
+  included in the exported tree and manifest.
+
 ## [v0.6.2] — 2026-12-22
 
 Hardening and fix release on the `v0.6.1` tree. Release notes are in

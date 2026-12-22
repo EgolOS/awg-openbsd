@@ -1,7 +1,7 @@
 # Known issues and limitations
 
 The consolidated public list of open defects, documentation gaps and untested
-areas, as of the published `v0.6.2` release (2026-12-22). Each entry states what
+areas, as of the published `v0.6.2.1` release (2026-12-22). Each entry states what
 was observed, how much it hurts, whether a workaround exists, and what would
 close it.
 
@@ -14,17 +14,18 @@ as a trigger, a reproduction recipe or an internal mechanism.
 
 | Handle | Revision | Standing |
 |---|---|---|
-| Published release | tag `v0.6.2`, release commit `944e930`, `main` (plus post-tag doc/pin commits) | the latest stable tree; **open** below means open here |
-| `v0.6.1` line | tag `v0.6.1`, commit `817bddc` | the previous published release; its fixes are carried forward in `v0.6.2` |
+| Published release | tag `v0.6.2.1`, release commit recorded in [`RELEASE-PINS.md`](RELEASE-PINS.md), `main` (plus post-tag doc/pin commits) | the latest stable tree; **open** below means open here |
+| `v0.6.2` line | tag `v0.6.2`, commit `944e930` | the previous published release; its fixes are carried forward in `v0.6.2.1` |
+| `v0.6.1` line | tag `v0.6.1`, commit `817bddc` | the earlier published release; its fixes are carried forward in `v0.6.2` and `v0.6.2.1` |
 | `v0.5.0` line | tag `v0.5.0`, commit `21554c6` | the earlier published release; repairs recorded in the 2026-12-04 acceptance build are carried forward |
 | 2026-12-04 acceptance runtime | commit `f8103da`, which is in this history | `v0.4.0` plus the KI-01/KI-02/KI-03 repairs; its clean native installation is in the record, and `v0.5.0` carries those repairs |
 | 2026-12-03 field revision | the revision named in `docs/evidence/2026-12-03-netcup/` §2 | built on `v0.3.0` plus local repairs; not published; one mobile client on one VPS |
 
 Where a row says *repaired*, the fix is carried from the `v0.5.0` line (the
-2026-12-04 acceptance candidate) and is present in `v0.6.1` and `v0.6.2`; only
-the older `v0.4.0` tag lacks it. Where it says *fixed in `v0.4.0`* or *fixed in
-`v0.6.1`*, that historical tag carries the closing change and later releases
-carry it forward.
+2026-12-04 acceptance candidate) and is present in `v0.6.1`, `v0.6.2` and
+`v0.6.2.1`; only the older `v0.4.0` tag lacks it. Where it says *fixed in
+`v0.4.0`* or *fixed in `v0.6.1`*, that historical tag carries the closing
+change and later releases carry it forward.
 
 Statuses below are stated against the published release unless a row says otherwise.
 **Nothing here is production approval.** Every observation comes from disposable
@@ -40,10 +41,10 @@ systems or from one test VPS.
 
 | Status | Meaning |
 |---|---|
-| **open** | present in the published `v0.6.2`, no published fix |
-| **fixed in `v0.6.1`** | repaired in that historical tag; carried forward in `v0.6.2` |
+| **open** | present in the published `v0.6.2.1`, no published fix |
+| **fixed in `v0.6.1`** | repaired in that historical tag; carried forward in `v0.6.2` and `v0.6.2.1` |
 | **fixed in `v0.4.0`** | repaired in that historical tag |
-| **repaired** | repaired in the `v0.5.0` line (the 2026-12-04 acceptance build) and carried in `v0.6.1` and `v0.6.2`; still open in `v0.4.0` |
+| **repaired** | repaired in the `v0.5.0` line (the 2026-12-04 acceptance build) and carried in `v0.6.1`, `v0.6.2` and `v0.6.2.1`; still open in `v0.4.0` |
 | **documented** | behaviour is intended or accepted; the page now says so |
 | **fixed** | closed, with the closing change named |
 | **not run** | no evidence either way — a coverage gap, not a pass |
@@ -76,7 +77,7 @@ systems or from one test VPS.
 | [KI-22](#ki-22) | medium | repaired | `awg-setup` refused a KARL-relinked restored stock `/bsd` as inconsistent state |
 | [KI-23](#ki-23) | medium | fixed | `awg-setup` offered or planned a device on a rolled-back host whose managed state was still present |
 | [KI-24](#ki-24) | low | documented | An absent wizard state tree is answered as a first-device host; the stock shape says only that the installer sees stock |
-| [KI-25](#ki-25) | low | open question | A host behind NAT cannot learn its public IPv4 address from its interfaces; the wizard asks for `--endpoint` |
+| [KI-25](#ki-25) | low | fixed | A host behind NAT cannot detect its public IPv4 from its interfaces; the wizard asks for `--endpoint` unless the opt-in `--detect-public-ip` echo is requested |
 | [KI-26](#ki-26) | low | documented | `awg-setup` asks for endpoint and egress on a stock host, then refuses without using either answer |
 | [KI-27](#ki-27) | low | documented | A `!awg-quick up` line in a `hostname.if` file puts the tunnel on the next free interface (`awg1`), not the one the file names; the file also defeats an `/etc/rc.local` line for that interface |
 | — | — | not run | Everything under [Not run](#not-run) below |
@@ -622,37 +623,47 @@ exit 0 on `y`. The decision does not depend on it.
 ### KI-25
 
 **A host behind NAT cannot detect its public IPv4 endpoint from its own
-interfaces.**
-**Severity:** low · **Status:** open question (decided, F-P3-3)
+interfaces without an opt-in external echo.**
+**Severity:** low · **Status:** fixed (unit, CLI and native guest measured)
 
 F-P3-3 lets an empty endpoint answer derive the egress interface's single
 globally routable IPv4 address, with no network call. On a host whose egress
 address is private or CGNAT (`10.0.2.15` on the lab guest) there is no such
-address to derive, so the wizard refuses with exit 2 and asks the operator to
-pass `--endpoint`; it never offers a private or guessed address. Whether to
-automate that case with an outbound echo call — one named host, HTTPS only, no
-redirects, one 2-second attempt, no fallback, flag-gated and never the default
-— is left to Aigeus; the decision does not add it and nothing in this card
-depends on the answer. The positive public-address path **is** measured
-natively at the accepted pin: `evidence/native-fp33-installed/report.md` M2
-recorded `detected from vether0 (x.x.x.x is the only global IPv4 address on
-the interface)` and `detected (single IPv4 default route via vether0)` on an
-AWG-installed OpenBSD 8.0 guest. The NAT'd case is measured natively too:
-`evidence/native-fp33-e8/report.md` (measured 2026-12-07 on the lab guest)
-records Enter-to-detect on an AWG-installed OpenBSD 8.0 guest (`uname -v` =
-`AWG.MP#0`, verified installer pair, `/var/db/awg-setup` absent), root on the
-console TTY, from a fresh extraction of the v0.5.0-rc2 archive
-(`d131814896769d72b00472f448a623d7238a31c9540c225a1417cf1ddbb3303b`), in one
-boot: a private egress (`10.9.9.9/24`) refuses with exit **2** and the message
-naming `--endpoint`; a CGNAT egress (`100.64.0.1/24`) refuses with the same
-exit code and message family; the public control address (`x.x.x.x/24`, a public address redacted here) in
-the same boot is detected from `vether0`, reaches the plan and is declined
-with `n` (exit **1**), so the two refusals follow from the address check and
-not from the host shape; and the before/after snapshot of the state root,
-`/bsd`, `/var/db/kernel.SHA256`, `/etc/hostname.*`, `/etc/mygate`,
-`/etc/pf.conf` and the installer tree is byte-identical, so nothing was
-written. The refusal codes and the message family match the unit contract
-(`AutoDetectContract.test_d3_private_egress_address_is_a_usage_error_naming_the_remedy`,
+address to derive, so the wizard asks the operator to pass `--endpoint`; it
+never offers a private or guessed address. `--detect-public-ip` is now the
+explicit, never-default opt-in for that case: only when the only egress IPv4
+address is non-global does the wizard make one HTTPS GET to the fixed host
+`api4.ipify.org` (IPv4 only, certificate verification, no redirect, no proxy,
+no retry or fallback, 2-second total limit, at most 64 response bytes). The
+plan names the source as `detected via HTTPS echo (api4.ipify.org)`; any
+failure is exit 2 before a write and points at `--endpoint`. A global local
+address, an explicit endpoint, multiple/no/link-local egress addresses, or a
+missing `--detect-public-ip` make no echo call. The Python oracle mirrors the
+flag and the fixture contract; the Go unit tests are in
+`cmd/awg-setup/public_ip_test.go` and `cmd/awg-setup/ki25_test.go`. The
+opt-in path is now measured natively on an AWG-installed OpenBSD 8.0 guest
+(`uname -v` `AWG.MP#1`): on the NAT egress (`vio0`, `10.0.2.15`) an empty
+endpoint with `--detect-public-ip` reached the read-only plan with
+`endpoint source : detected via HTTPS echo (api4.ipify.org)` and the live
+echo address, was declined with `n` (exit **1**), and left
+`/var/db/awg-setup` absent; flag off refused with exit **2** naming
+`--endpoint`; with outbound TCP/443 blocked by lab PF the echo failed
+with `failed (connection failed)` mid-plan and exit **2** before any write
+(`evidence/2026-12-22-ki25-native/REPORT.md`). The 2-second deadline is
+covered by the adapter unit test with a stalled transport; the native
+blocked run observed the connection-failure class in 0.96 s.
+The positive public-address path and the flag-off NAT refusal were already
+measured natively at the accepted pins: `evidence/native-fp33-installed/report.md`
+M2 recorded
+`detected from vether0 (x.x.x.x is the only global IPv4 address on the interface)`
+and `detected (single IPv4 default route via vether0)` on an AWG-installed
+OpenBSD 8.0 guest; `evidence/native-fp33-e8/report.md` recorded the flag-off
+private (`10.9.9.9/24`) and CGNAT (`100.64.0.1/24`) refusals with exit **2**,
+the public control detection from `vether0` declined with `n` (exit **1**),
+and a byte-identical before/after snapshot of the state root, `/bsd`,
+`/var/db/kernel.SHA256`, `/etc/hostname.*`, `/etc/mygate`, `/etc/pf.conf` and
+the installer tree. The refusal codes and message family match the unit
+contract (`AutoDetectContract.test_d3_private_egress_address_is_a_usage_error_naming_the_remedy`,
 `…test_d4_cgnat_and_documentation_ranges_are_not_global`) exactly.
 *Decision:* F-P3-3, `evidence/task-fp33-decision.md`, sha256
 `6ac8b06982c7293e66b0b22cb503d726f91115e8e6e75ed0232bdeb217c1d588`, at base pin

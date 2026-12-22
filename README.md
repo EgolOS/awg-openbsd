@@ -23,9 +23,9 @@ Check these first — every one of them has stopped an install:
 | ~2.2 GB free on the filesystem holding `/usr`, plus the same order on the object filesystem | kernel objects (~700 MB–1 GB) and the KARL relink set (~677 MB), with the previous set kept until the next generation commits | `df -h /usr /usr/obj` |
 | Outbound HTTPS to `cdn.openbsd.org` | the kernel and `ifconfig` sources are fetched and signature-verified from the release | `ftp -o /dev/null -V https://cdn.openbsd.org/pub/OpenBSD/8.0/SHA256.sig` |
 
-## Install v0.6.2
+## Install v0.6.2.1
 
-The published release is [`v0.6.2`](https://github.com/EgolOS/awg-openbsd/releases/tag/v0.6.2).
+The published release is [`v0.6.2.1`](https://github.com/EgolOS/awg-openbsd/releases/tag/v0.6.2.1).
 The pinned archives are on the [releases page](https://github.com/EgolOS/awg-openbsd/releases);
 the examples below clone the release tag. `MANIFEST.sha256` in the checkout or
 in an archive verifies every file it carries.
@@ -38,7 +38,7 @@ anything, naming `make go-build`.
 
 ```sh
 doas pkg_add git
-git clone -b v0.6.2 --depth 1 https://github.com/EgolOS/awg-openbsd.git
+git clone -b v0.6.2.1 --depth 1 https://github.com/EgolOS/awg-openbsd.git
 cd awg-openbsd
 sha256 -C MANIFEST.sha256 | grep -c ': OK$'
 make go-build                                 # builds the three tools

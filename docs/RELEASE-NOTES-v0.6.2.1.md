@@ -54,9 +54,18 @@ public tree.
 
 ## Acceptance pins
 
-The tag, release commit, tree and archive digest are recorded in
-[`RELEASE-PINS.md`](RELEASE-PINS.md) when `v0.6.2.1` is tagged. The archive is
-built from the tagged tree, so its digest cannot be a row inside that tree.
+- **Tag:** `v0.6.2.1` → commit `fb9e4d912914ec39c51710dd307593d7d90ad40d`, tree
+  `71e4223eeafd8e107a537cc56c0a10da4d7f71ec`.
+- **Archive:** sha256
+  `646aae2c9f586355342edc52607e17949ce690d60c886befc00db8495e8b08da`
+  (6 558 155 bytes), built from the tagged tree by
+  `tools/create-release-archive.sh`; every staged tool reports
+  `ELF 64-bit LSB executable, x86-64, version 1 (OpenBSD)`.
+- **Manifest:** `MANIFEST.sha256` inside it lists 102 files (the 99 source rows
+  at the tag plus the three `build/` binaries).
+- **Recorded in:** [`RELEASE-PINS.md`](RELEASE-PINS.md), by the commit after the
+  tag — the archive is built from the tagged tree, so the row cannot be inside
+  the archive it describes.
 
 ## Install
 

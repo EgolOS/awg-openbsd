@@ -99,11 +99,12 @@ func runNew(args []string) int {
 	endpoint := fs.String("endpoint", "vpn.example.com:51820", "server endpoint the client dials, host:port")
 	port := fs.Int("port", 51820, "server ListenPort")
 	iface := fs.String("interface", "awg0", "server interface name")
-	pathMTU := fs.Int("path-mtu", 1280, "underlay path MTU the tunnel must fit (mobile default 1280)")
+	pathMTU := fs.Int("path-mtu", 1480, "underlay path MTU the tunnel must fit (default 1480: 3.1-full derives the 1280 IPv6 minimum; lower it only for an IPv4-only tunnel on a 1280 path)")
 	mtu := fs.Int("mtu", 0, "override the derived tunnel MTU (0 = derive)")
 	trailerBudget := fs.Int("trailer-budget", configgen.TRAILER_BUDGET, "bytes budgeted for RandomTrailers in the MTU arithmetic")
 	keepalive := fs.String("keepalive", "", "PersistentKeepalive value or range; the client file always carries the lower bound as a scalar (awg-quick refuses a range), while the 3.1 server command list keeps the range")
 	noPSK := fs.Bool("no-psk", false, "omit PresharedKey (it is on by default in every profile)")
+	blockDOT := fs.Bool("block-dot", false, "block TCP/UDP 853 to every peer (strict DNS policy); default leaves 853 open through the tunnel so Android Private DNS/DoT works")
 	add := fs.String("add", "", "extra AWG fields, comma separated")
 	drop := fs.String("drop", "", "profile fields to drop, comma separated")
 	hpk := fs.Bool("hpk", false, "force a HeaderProtectionKey even in a profile without one")
@@ -140,6 +141,18 @@ func runNew(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return exitErr
 	}
+	if *name == "" {
+		fmt.Fprintf(os.Stderr, "awg-config-gen: tunnel name must not be empty\n")
+		return exitErr
+	}
+	if *iface == "" {
+		fmt.Fprintf(os.Stderr, "awg-config-gen: interface name must not be empty\n")
+		return exitErr
+	}
+	if *peerName == "" {
+		fmt.Fprintf(os.Stderr, "awg-config-gen: peer name must not be empty\n")
+		return exitErr
+	}
 
 	// Build ParamsArgs
 	params := &configgen.ParamsArgs{
@@ -159,6 +172,7 @@ func runNew(args []string) int {
 		MTU:           mtu,
 		TrailerBudget: *trailerBudget,
 		Exclude:       *exclude,
+		BlockDOT:      *blockDOT,
 		NoPSK:         *noPSK,
 		Add:           *add,
 		Drop:          *drop,
@@ -208,7 +222,7 @@ func runPeer(args []string) int {
 	endpoint := fs.String("endpoint", "vpn.example.com:51820", "")
 	port := fs.Int("port", 51820, "")
 	iface := fs.String("interface", "awg0", "")
-	pathMTU := fs.Int("path-mtu", 1280, "")
+	pathMTU := fs.Int("path-mtu", 1480, "")
 	mtu := fs.Int("mtu", 0, "")
 	trailerBudget := fs.Int("trailer-budget", configgen.TRAILER_BUDGET, "")
 	keepalive := fs.String("keepalive", "", "")

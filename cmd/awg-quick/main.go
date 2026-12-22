@@ -59,6 +59,12 @@ func run(argv []string, sys quick.Sys, out, errOut io.Writer) int {
 		return exitOK
 	}
 
+	// Hidden route-monitor child mode (§13 item 8): `up` starts this binary
+	// with MonitorCommand, detached; it is not part of the operator grammar.
+	if len(argv) >= 1 && argv[0] == quick.MonitorCommand {
+		return quick.RunRouteMonitor(argv[1:], sys, errOut)
+	}
+
 	// -h / --help in position 0 -> usage on stdout, exit 0.
 	if len(argv) >= 1 && (argv[0] == "-h" || argv[0] == "--help") {
 		fmt.Fprint(out, usageText)

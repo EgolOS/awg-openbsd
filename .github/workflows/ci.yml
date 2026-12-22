@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  public-tree:
+    name: Public tree checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
+        with:
+          go-version-file: go.mod
+
+      - name: Verify MANIFEST.sha256
+        run: |
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum -c MANIFEST.sha256
+          elif command -v sha256 >/dev/null 2>&1; then
+            sha256 -C MANIFEST.sha256
+          else
+            echo "manifest: neither sha256sum nor sha256 is available" >&2
+            exit 1
+          fi
+
+      - name: Repository checks (make check)
+        run: make check
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./...
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt needed: $unformatted" >&2
+            exit 1
+          fi
+
+      - name: Shell syntax
+        run: make check-syntax
+
+      - name: Generated patch is current
+        run: sh generate-patch.sh --check
+
+      - name: MANIFEST.sha256 verification
+        run: make check-manifest

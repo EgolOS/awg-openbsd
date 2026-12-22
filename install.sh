@@ -114,6 +114,8 @@ RELINK_SKIP=no
 RELINK_STATE=unknown
 RELINK_BACKUP=""
 ROLLBACK_KERNEL_ONLY=no
+ROLLBACK_KERNEL_KIND=""
+ROLLBACK_GENERATION=0
 BACKUP_PAIR_DONE=no
 GENERATION=0
 BACKUP_GEN=""
@@ -453,7 +455,7 @@ resolve_build_user() {
 
 # Print "trusted", or "untrusted: <path> owner <user> mode <mode>" for the first
 # path component that root must not trust. A component is trusted when it is
-# owned by the builder, or owned by root and not group/other writable (AWG-014).
+# owned by the builder or by root and is not group/other writable (AWG-014).
 # One shipped layout is accepted despite its group-write bit: stock_src_parent().
 tree_trust() {
     local p owner mode perm gw ow
@@ -473,7 +475,7 @@ tree_trust() {
             echo "untrusted: $p owner $owner mode $mode (not $BUILD_USER)"
             return 0
         fi
-        if [ "$owner" = root ] && { [ "$gw" = w ] || [ "$ow" = w ]; }; then
+        if [ "$gw" = w ] || [ "$ow" = w ]; then
             if ! stock_src_parent "$p" "$owner" "$mode"; then
                 echo "untrusted: $p owner $owner mode $mode (group/other writable)"
                 return 0
@@ -565,6 +567,65 @@ check_pending_trust() {   # check_pending_trust <path> <why>
     [ "$verdict" = trusted ] \
         || die "untrusted path $1: $verdict — $2 (use a directory owned by $AWG_BUILD_USER or by root and not group/other writable)"
     note_stock_src_parent "$1"
+}
+
+# Root writes into source trees that may be owned by the builder account. A
+# symlink planted at a destination would redirect that write to its target, so
+# every write refuses a symlink (and any existing non-regular file) explicitly.
+refuse_symlink_target() {   # refuse_symlink_target <path> <why>
+    local dst=$1 why=$2
+    if [ -L "$dst" ]; then
+        die "refusing symlink target $dst — $why"
+    fi
+    if [ -e "$dst" ] && [ ! -f "$dst" ]; then
+        die "refusing non-regular target $dst — $why"
+    fi
+}
+
+# Copy a file into a source tree safely: reject a symlink at the destination,
+# stage the bytes in a fresh root-owned 0700 directory next to it and rename(2)
+# over the destination, so a symlink planted mid-run is replaced rather than
+# followed.
+safe_tree_copy() {   # safe_tree_copy <src> <dst> <why>
+    local src=$1 dst=$2 why=$3 parent tmpdir tmp
+    refuse_symlink_target "$dst" "$why"
+    parent=$(dirname "$dst")
+    [ -d "$parent" ] || die "cannot install $dst: $parent is not a directory"
+    tmpdir=$(mktemp -d "$parent/.awg-install.XXXXXX") \
+        || die "cannot create a root-owned temp directory in $parent"
+    tmp="$tmpdir/$(basename "$dst")"
+    if ! cp "$src" "$tmp" || ! chmod 644 "$tmp"; then
+        rm -rf "$tmpdir"
+        die "cannot stage $dst from $src"
+    fi
+    if ! mv -f "$tmp" "$dst"; then
+        rm -rf "$tmpdir"
+        die "cannot replace $dst"
+    fi
+    rmdir "$tmpdir" 2>/dev/null || true
+}
+
+# Run awk and replace <dst> via a root-owned temp directory + rename, so the
+# redirect never follows a symlink at <dst>. Usage:
+#   safe_tree_awk <dst> <awk args...>
+safe_tree_awk() {
+    local dst=$1 parent tmpdir tmp
+    shift
+    refuse_symlink_target "$dst" "edit $dst"
+    parent=$(dirname "$dst")
+    [ -d "$parent" ] || die "cannot edit $dst: $parent is not a directory"
+    tmpdir=$(mktemp -d "$parent/.awg-install.XXXXXX") \
+        || die "cannot create a root-owned temp directory in $parent"
+    tmp="$tmpdir/$(basename "$dst")"
+    if ! awk "$@" > "$tmp" || ! chmod 644 "$tmp"; then
+        rm -rf "$tmpdir"
+        die "awk failed for $dst"
+    fi
+    if ! mv -f "$tmp" "$dst"; then
+        rm -rf "$tmpdir"
+        die "cannot replace $dst"
+    fi
+    rmdir "$tmpdir" 2>/dev/null || true
 }
 
 # Hand the staged tree to the builder so config/make can write their objects.
@@ -756,10 +817,8 @@ go_artifact_source() {
 #
 # --help and not --version, deliberately: --help is the one probe all three
 # commands accept and exit 0 on, and it neither needs a TTY nor touches the host.
-# `awg-setup` has no --version at all (it exits 2 on an unknown argument — measured
-# on the OpenBSD lab host, not assumed), so a --version probe would refuse a good
-# artefact. Adding --version to the Go tools is a Go change and out of this card's
-# scope; the installer must accept what the shipped interface actually offers.
+# All three Go tools now also accept --version, but the installer continues to
+# probe with --help, the interface every shipped tool has always offered.
 verify_go_tools() {
     local name out rc first
     for name in $AWG_TOOLS; do
@@ -933,20 +992,31 @@ ifconfig_build() {
             || die "$SRCDIR is OpenBSD $srcver, system is $(uname -r): refusing mixed sources"
     fi
 
-    # Fetch ifconfig sources from CDN if not present
+    # Fetch ifconfig sources from CDN if not present. Trust before write: the
+    # extraction parent may not exist yet, so check its nearest existing
+    # ancestor before creating it or extracting through it. The same
+    # check_pending_trust gate guards the kernel source extraction.
     if [ ! -f "$IFCFG_SRC/ifconfig.c" ]; then
-        local ver url
+        local ver url extract_parent
+        extract_parent=$(dirname "$SRCDIR")
+        check_pending_trust "$extract_parent" "the verified src.tar.gz is extracted here as root"
+        check_pending_trust "$IFCFG_SRC" "ifconfig sources are extracted here as root"
+        [ -d "$extract_parent" ] || mkdir -p "$extract_parent" \
+            || die "cannot create $extract_parent"
         ver=$(uname -r)
         url="$CDN/${ver}/src.tar.gz"
         log "Fetching userland sources from $url"
         ftp -o "$WORK/src.tar.gz" "$url" \
             || die "Failed to download $url"
         verify_release_file src.tar.gz
-        tar -C "$(dirname "$SRCDIR")" -xzf "$WORK/src.tar.gz" sbin/ifconfig \
+        tar -C "$extract_parent" -xzf "$WORK/src.tar.gz" sbin/ifconfig \
             || die "Failed to extract sbin/ifconfig from src.tar.gz"
         [ -f "$IFCFG_SRC/ifconfig.c" ] || die "ifconfig.c not found after extraction"
         log "ifconfig sources extracted to $IFCFG_SRC"
     fi
+
+    # Trust before any patch or copy into the tree (Y-13).
+    check_tree_trust "$IFCFG_SRC" "rebuild the management tool from a tree the builder can write"
 
     verify_ifconfig_source "$IFCFG_SRC" "$REPODIR/tools/upstream/$(uname -r).sha256"
     # Stage from the verified original and require an exact patch application.
@@ -962,8 +1032,10 @@ ifconfig_build() {
         cmp -s "$WORK/ifconfig.c" "$IFCFG_SRC/ifconfig.c" \
             || die "ifconfig has an old/local patch: preserve it elsewhere before rebuilding"
     else
-        cp "$original" "$IFCFG_SRC/ifconfig.c.orig"
-        cp "$WORK/ifconfig.c" "$IFCFG_SRC/ifconfig.c"
+        safe_tree_copy "$original" "$IFCFG_SRC/ifconfig.c.orig" \
+            "rebuild the management tool from this tree"
+        safe_tree_copy "$WORK/ifconfig.c" "$IFCFG_SRC/ifconfig.c" \
+            "rebuild the management tool from this tree"
     fi
     # The driver header is staged in the run's private work directory;
     # publishing it into /usr/include is part of the pair transaction
@@ -973,7 +1045,6 @@ ifconfig_build() {
 
     # The build runs as the builder account; root only installs the artifact
     # (AWG-014). The staging directory must be readable by that account.
-    check_tree_trust "$IFCFG_SRC" "rebuild the management tool from a tree the builder can write"
     hand_tree_to_builder "$IFCFG_SRC"
     hand_tree_to_builder "$WORK"
     log "Building ifconfig"
@@ -1112,6 +1183,10 @@ install_pledge_hunk() {
     [ -n "$awg" ] \
         || die "no $(uname -r) patched hash recorded for kern/kern_pledge.c.awg in tools/upstream — refusing"
 
+    # Y-13: never hash/patch through a symlink planted in a builder-writable
+    # tree; the write below stages in a root-owned directory and renames.
+    refuse_symlink_target "$base" "patch kern_pledge.c in the source tree"
+
     if [ -f "$base" ]; then
         have=$(sha256 -q "$base") || die "cannot hash $base"
         case "$have" in
@@ -1132,16 +1207,37 @@ install_pledge_hunk() {
             || die "missing $REPODIR/src/kern_pledge.c.orig — the pledge baseline is not available"
         [ "$(sha256 -q "$REPODIR/src/kern_pledge.c.orig")" = "$want" ] \
             || die "$REPODIR/src/kern_pledge.c.orig is not the recorded $(uname -r) baseline ($want)"
-        mkdir -p "$SRCDIR/kern" && cp -p "$REPODIR/src/kern_pledge.c.orig" "$base" \
+        mkdir -p "$SRCDIR/kern" || die "cannot create $SRCDIR/kern"
+        safe_tree_copy "$REPODIR/src/kern_pledge.c.orig" "$base" \
+            "patch kern_pledge.c in the source tree" \
             || die "cannot create $base from the tracked baseline"
     fi
 
     log "Patching $SRCDIR/kern/kern_pledge.c for SIOCSAWG/SIOCGAWG"
-    [ -f "$base" ] && cp -p "$base" "$base.awg-prev" 2>/dev/null
-    patch -F 0 "$base" "$hunk" \
-        || die "kern_pledge.c hunk did not apply cleanly to the $(uname -r) baseline"
-    grep -q 'SIOCSAWG' "$base" || die "kern_pledge.c patch failed — SIOCSAWG not present"
-    grep -q 'net/if_awg.h' "$base" || die "kern_pledge.c patch failed — net/if_awg.h not included"
+    if [ -f "$base" ]; then
+        safe_tree_copy "$base" "$base.awg-prev" "save the kern_pledge.c baseline"
+    fi
+    local pdir pfile
+    pdir=$(mktemp -d "$(dirname "$base")/.awg-install.XXXXXX") \
+        || die "cannot create a root-owned temp directory for $base"
+    pfile="$pdir/kern_pledge.c"
+    if ! cp "$base" "$pfile" || ! patch -F 0 "$pfile" "$hunk"; then
+        rm -rf "$pdir"
+        die "kern_pledge.c hunk did not apply cleanly to the $(uname -r) baseline"
+    fi
+    if ! grep -q 'SIOCSAWG' "$pfile"; then
+        rm -rf "$pdir"
+        die "kern_pledge.c patch failed — SIOCSAWG not present"
+    fi
+    if ! grep -q 'net/if_awg.h' "$pfile"; then
+        rm -rf "$pdir"
+        die "kern_pledge.c patch failed — net/if_awg.h not included"
+    fi
+    if ! mv -f "$pfile" "$base"; then
+        rm -rf "$pdir"
+        die "cannot replace $base"
+    fi
+    rmdir "$pdir" 2>/dev/null || true
     log "kern_pledge.c patched (SIOCSAWG + SIOCGAWG in PLEDGE_INET)"
 }
 
@@ -1151,31 +1247,37 @@ install_pledge_hunk() {
 kernel_build() {
     step "AWG kernel driver"
 
+    # Y-13: the tree is written by root (driver files, conf/files, pledge
+    # hunk), so its trust must be established before the first write.
+    check_tree_trust "$SRCDIR" "the kernel build writes its objects here"
+
     # R6-N5: stage the driver header in the run's private work directory even
     # when ifconfig is not rebuilt (--kernel-only), so publish_header always
     # publishes the header this run ships — never a stale root-level file.
     stage_header
 
     log "Copying driver files to $SRCDIR/net/"
-    cp "$REPODIR/src/if_awg.h"    "$SRCDIR/net/if_awg.h"
-    cp "$REPODIR/src/if_awg.c"    "$SRCDIR/net/if_awg.c"
-    cp "$REPODIR/src/awg_noise.h" "$SRCDIR/net/awg_noise.h"
-    cp "$REPODIR/src/awg_noise.c" "$SRCDIR/net/awg_noise.c"
-    cp "$REPODIR/src/AWG.MP"      "$SRCDIR/arch/amd64/conf/AWG.MP"
+    safe_tree_copy "$REPODIR/src/if_awg.h"    "$SRCDIR/net/if_awg.h"    "install the AWG driver into the kernel tree"
+    safe_tree_copy "$REPODIR/src/if_awg.c"    "$SRCDIR/net/if_awg.c"    "install the AWG driver into the kernel tree"
+    safe_tree_copy "$REPODIR/src/awg_noise.h" "$SRCDIR/net/awg_noise.h" "install the AWG driver into the kernel tree"
+    safe_tree_copy "$REPODIR/src/awg_noise.c" "$SRCDIR/net/awg_noise.c" "install the AWG driver into the kernel tree"
+    safe_tree_copy "$REPODIR/src/AWG.MP"      "$SRCDIR/arch/amd64/conf/AWG.MP" "install AWG.MP into the kernel tree"
 
     install_pledge_hunk
 
-    # Patch conf/files to register the pseudo-device (idempotent)
+    # Patch conf/files to register the pseudo-device (idempotent). The edits
+    # use a root-owned temp directory + rename so a symlink at conf/files (or
+    # its old .tmp path) cannot redirect root's write (Y-13).
+    refuse_symlink_target "$SRCDIR/conf/files" "edit the kernel config for awg"
     if grep -q 'pseudo-device awg' "$SRCDIR/conf/files"; then
         log "conf/files already patched"
     else
         log "Patching $SRCDIR/conf/files"
-        awk '
+        safe_tree_awk "$SRCDIR/conf/files" '
             /^pseudo-device wg: ifnet$/ { print; print "pseudo-device awg: ifnet"; next }
             /^file net\/if_wg\.c/ { print; print "file net/if_awg.c\t\t\tawg"; next }
             { print }
-        ' "$SRCDIR/conf/files" > "$SRCDIR/conf/files.tmp" \
-            && mv "$SRCDIR/conf/files.tmp" "$SRCDIR/conf/files"
+        ' "$SRCDIR/conf/files"
         grep -q 'pseudo-device awg' "$SRCDIR/conf/files" \
             || die "conf/files patch failed — wg entry not found"
     fi
@@ -1183,11 +1285,10 @@ kernel_build() {
     # awg_noise.c came with AWG 3.1 support, add it to older installs too
     if ! grep -q 'net/awg_noise\.c' "$SRCDIR/conf/files"; then
         log "Registering net/awg_noise.c in $SRCDIR/conf/files"
-        awk '
+        safe_tree_awk "$SRCDIR/conf/files" '
             /^file net\/if_awg\.c/ { print; print "file net/awg_noise.c\t\t\tawg"; next }
             { print }
-        ' "$SRCDIR/conf/files" > "$SRCDIR/conf/files.tmp" \
-            && mv "$SRCDIR/conf/files.tmp" "$SRCDIR/conf/files"
+        ' "$SRCDIR/conf/files"
         grep -q 'net/awg_noise\.c' "$SRCDIR/conf/files" \
             || die "conf/files patch failed — if_awg.c entry not found"
     fi
@@ -1197,20 +1298,18 @@ kernel_build() {
     # wg links with undefined symbols. Attach them to awg as well.
     if ! grep -q 'wg_cookie\.c.*awg' "$SRCDIR/conf/files"; then
         log "Attaching shared crypto/cookie files to the awg attribute"
-        awk '
+        safe_tree_awk "$SRCDIR/conf/files" '
             $1 == "file" && ($2 == "net/wg_cookie.c" || $2 == "crypto/blake2s.c" ||
                 $2 == "crypto/curve25519.c" || $2 == "crypto/chachapoly.c") &&
                 $0 !~ /awg/ { print $0 " | awg"; next }
             { print }
-        ' "$SRCDIR/conf/files" > "$SRCDIR/conf/files.tmp" \
-            && mv "$SRCDIR/conf/files.tmp" "$SRCDIR/conf/files"
+        ' "$SRCDIR/conf/files"
         grep -q 'wg_cookie\.c.*awg' "$SRCDIR/conf/files" \
             || die "conf/files patch failed — wg_cookie.c entry not found"
     fi
 
     # The verified tree is handed to the builder before config/make write into
     # it; root keeps only the fetch/verify/install roles (AWG-014).
-    check_tree_trust "$SRCDIR" "the kernel build writes its objects here"
     hand_tree_to_builder "$SRCDIR"
 
     # F2: config's object directory must be writable by that account.
@@ -2366,6 +2465,14 @@ rollback_pair() {
             || log "warning: could not update $KERNEL_SHA256 (syspatch will ask to rebuild it)"
         log "Quadruple restored: $BSD_FILE + $IFCFG_FILE + $IFAWG_HEADER + $AWGCTL_FILE (+ $KERNEL_SHA256) — reboot to activate the kernel"
     fi
+    # KI-05: describe the restored kernel in the final banner. Generation 1 is
+    # the stock baseline (GENERIC.MP); a higher generation is a prior AWG kernel.
+    ROLLBACK_GENERATION=$restore_gen
+    if [ "$restore_gen" -le 1 ]; then
+        ROLLBACK_KERNEL_KIND=stock
+    else
+        ROLLBACK_KERNEL_KIND=awg
+    fi
     # F9: the relink objects are part of the pair. Restoring a kernel while
     # leaving the newer objects in place makes the next boot relink a kernel
     # the operator just rolled away from.
@@ -2629,8 +2736,19 @@ restore_preinstall_inventory() {
         fi
     else
         if [ -d "$AWG_CONF_DIR" ]; then
-            rm -rf "$AWG_CONF_DIR" && log "Removed $AWG_CONF_DIR (not present pre-install)"
-            rmdir "$(dirname "$AWG_CONF_DIR")" 2>/dev/null
+            if [ "$PURGE_CONFIGS" = yes ]; then
+                rm -rf "$AWG_CONF_DIR" && log "Removed $AWG_CONF_DIR (--purge-configs requested)"
+                rmdir "$(dirname "$AWG_CONF_DIR")" 2>/dev/null || true
+            elif rmdir "$AWG_CONF_DIR" 2>/dev/null; then
+                log "Removed empty $AWG_CONF_DIR (not present pre-install)"
+                rmdir "$(dirname "$AWG_CONF_DIR")" 2>/dev/null || true
+            else
+                # The pre-install inventory is recorded before setup_confdir
+                # creates the directory, so a stock install always records
+                # conf_dir_existed=no even though user configs arrive later.
+                # Never delete private keys without an explicit --purge-configs.
+                log "Preserving $AWG_CONF_DIR and its contents (not present pre-install; use --purge-configs to remove)"
+            fi
         fi
     fi
 
@@ -3022,35 +3140,45 @@ awg_tunnel_mtu() {
     return 0
 }
 
-# mss_from_mtu MTU: the generator's own formula, MTU - 40 (20 IP + 20 TCP).
-# Prints the MSS, or nothing when MTU is absent, non-numeric or too small to
-# leave a positive clamp.
+# mss_from_mtu MTU [IPV6]: the generator's own formula. IPv4-only uses MTU - 40
+# (20 IP + 20 TCP); dual-stack uses MTU - 60 so an IPv6 TCP segment (40 + 20)
+# still fits the tunnel MTU. Prints the MSS, or nothing when MTU is absent,
+# non-numeric or too small to leave a positive clamp.
 mss_from_mtu() {
     case ${1:-} in
         ''|*[!0-9]*) return 0 ;;
     esac
-    [ "$1" -gt 40 ] || return 0
-    printf '%s\n' $(( $1 - 40 ))
+    hdr=40
+    [ "${2:-no}" = yes ] && hdr=60
+    [ "$1" -gt "$hdr" ] || return 0
+    printf '%s\n' $(( $1 - hdr ))
 }
 
 setup_pf_mss() {
     step "pf MSS clamping for awg interfaces"
 
     local PF_CONF=$PF_CONF_FILE
-    local MTU MSS RULE="" COMMENT="" existing
+    local MTU MSS RULE="" COMMENT="" existing ADDR_V6=no HDR=40
 
     MTU=$(awg_tunnel_mtu)
-    MSS=$(mss_from_mtu "$MTU")
+    # A config carrying an IPv6 Address is dual-stack: clamp for the 60-byte
+    # IPv6+TCP header instead of IPv4's 40. Any v6 address in the config dir
+    # selects the safer value for every awg interface.
+    if grep -qE '^[[:space:]]*Address[[:space:]]*=.*:' "$AWG_CONF_DIR"/*.conf 2>/dev/null; then
+        ADDR_V6=yes
+        HDR=60
+    fi
+    MSS=$(mss_from_mtu "$MTU" "$ADDR_V6")
     if [ -n "$MSS" ]; then
         RULE="match on awg scrub (max-mss $MSS)"
-        COMMENT="# Clamp TCP MSS to awg MTU ($MTU - 40 = $MSS)"
+        COMMENT="# Clamp TCP MSS to awg MTU ($MTU - $HDR = $MSS)"
     fi
 
     if [ -z "$RULE" ]; then
         log "No tunnel MTU found in $AWG_CONF_DIR/*.conf — not suggesting a numeric clamp."
         log "Generate the tunnel config first (awg-config-gen), then set"
-        log "  max-mss = tunnel MTU - 40"
-        log "e.g. MTU 1080 (3.1-full padding) -> max-mss 1040; MTU 1200 (minimal/legacy) -> 1160."
+        log "  max-mss = tunnel MTU - 40 (IPv4-only) or tunnel MTU - 60 (dual-stack/IPv6)"
+        log "e.g. MTU 1080 (3.1-full padding) -> max-mss 1040; MTU 1280 dual-stack -> 1220."
         log "A legacy 1380 assumed a 1420 MTU and is too high for every padded profile."
         if [ "$EDIT_PF" = yes ]; then
             log "NOTICE: --pf was requested but nothing was written to $PF_CONF — rerun --pf once the config exists."
@@ -3405,29 +3533,56 @@ case "$MODE" in
         ;;
 esac
 
-echo ""
-echo "=========================================="
-echo " AmneziaWG install complete"
-echo "=========================================="
-echo ""
+# KI-05: the final banner must describe what the mode actually did. A rollback
+# restores either the stock baseline (generation 1, GENERIC.MP) or a prior AWG
+# kernel generation; telling the operator to verify AWG.MP after a stock
+# rollback is wrong.
+completion_banner() {
+    echo ""
+    echo "=========================================="
+    if [ "$MODE" = "rollback" ]; then
+        echo " AmneziaWG rollback complete"
+    else
+        echo " AmneziaWG install complete"
+    fi
+    echo "=========================================="
+    echo ""
 
-if [ "$MODE" = "tools" ]; then
-    echo "Tools installed. Place your config:"
-    echo "  /etc/amnezia/amneziawg/<name>.conf"
-    echo ""
-    echo "Then: awg-quick up <name>"
-else
-    echo "REBOOT REQUIRED to load the AWG kernel."
-    echo ""
-    echo "After reboot:"
-    echo "  uname -v                   # verify AWG.MP kernel"
-    echo "  ifconfig awg0 create       # verify awg device"
-    echo ""
-    echo "Place your config:"
-    echo "  /etc/amnezia/amneziawg/<name>.conf"
-    echo ""
-    echo "Then: awg-quick up <name>"
-fi
+    if [ "$MODE" = "rollback" ]; then
+        if [ "$ROLLBACK_KERNEL_KIND" = "stock" ]; then
+            echo "Rolled back to the stock kernel."
+            echo "REBOOT REQUIRED to load the stock GENERIC.MP kernel."
+            echo ""
+            echo "After reboot:"
+            echo "  uname -v                   # verify the stock GENERIC.MP kernel"
+        else
+            echo "Rolled back to AWG kernel generation ${ROLLBACK_GENERATION}."
+            echo "REBOOT REQUIRED to load the restored AWG kernel."
+            echo ""
+            echo "After reboot:"
+            echo "  uname -v                   # verify the restored AWG.MP kernel"
+            echo "  ifconfig awg0 create       # verify awg device"
+        fi
+    elif [ "$MODE" = "tools" ]; then
+        echo "Tools installed. Place your config:"
+        echo "  /etc/amnezia/amneziawg/<name>.conf"
+        echo ""
+        echo "Then: awg-quick up <name>"
+    else
+        echo "REBOOT REQUIRED to load the AWG kernel."
+        echo ""
+        echo "After reboot:"
+        echo "  uname -v                   # verify AWG.MP kernel"
+        echo "  ifconfig awg0 create       # verify awg device"
+        echo ""
+        echo "Place your config:"
+        echo "  /etc/amnezia/amneziawg/<name>.conf"
+        echo ""
+        echo "Then: awg-quick up <name>"
+    fi
+}
+
+completion_banner
 
 echo ""
 echo "Log: $LOGFILE"

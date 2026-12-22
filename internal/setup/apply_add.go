@@ -26,6 +26,15 @@ func RecoverPreviousPublish(root, stateDir string, say func(string)) error {
 	if err != nil {
 		return err
 	}
+	// Staging trees are debris from a run that died before publishing.  The
+	// first-device path discards them; the add recovery must do the same, or
+	// an interrupted add leaves `.staging.` in the state root for ever.  An
+	// absent root has nothing to discard.
+	if _, statErr := os.Lstat(root); statErr == nil {
+		if _, err := DiscardStaging(root, say); err != nil {
+			return err
+		}
+	}
 	entries, err := stateRootEntries(root)
 	if err != nil {
 		return err
@@ -43,7 +52,7 @@ func RecoverPreviousPublish(root, stateDir string, say func(string)) error {
 			if err := checkPrivateStateDir(path, "previous state directory"); err != nil {
 				return err
 			}
-			if err := removePrivateTree(path); err != nil {
+			if err := removeTree(path); err != nil {
 				return &UnsafeError{Message: fmt.Sprintf(
 					"cannot remove the previous state tree %s (%s); nothing was "+
 						"applied.", path, errText(err))}
@@ -359,7 +368,7 @@ func PublishNextDevice(root, stateDir string, managed *ManagedState, name string
 				continue
 			}
 			if info, err := os.Lstat(path); err == nil && info.IsDir() {
-				_ = removePrivateTree(path)
+				_ = removeTree(path)
 			}
 		}
 	}
@@ -463,11 +472,11 @@ func PublishNextDevice(root, stateDir string, managed *ManagedState, name string
 		return applyFailure(err, say)
 	}
 	for _, entry := range append(append([]string{}, names...), StateRecordPath) {
-		if err := FsyncPath(filepath.Join(staging, entry)); err != nil {
+		if err := fsyncPath(filepath.Join(staging, entry)); err != nil {
 			return applyFailure(err, say)
 		}
 	}
-	if err := FsyncPath(staging); err != nil {
+	if err := fsyncPath(staging); err != nil {
 		return applyFailure(err, say)
 	}
 
@@ -495,11 +504,25 @@ func PublishNextDevice(root, stateDir string, managed *ManagedState, name string
 			"nothing was created — the existing devices are unchanged.", errText(publishErr)), say)
 	}
 	staging = ""
-	if err := FsyncPath(root); err != nil {
-		return applyFailure(err, say)
+	if err := fsyncPath(root); err != nil {
+		// The rename already made the new generation live.  Report the truth
+		// ("published but not durable") and keep the previous copy: the
+		// deferred cleanup must not delete the rollback generation here.
+		kept := previous
+		previous = ""
+		return applyFailure(&NotDurableError{Message: fmt.Sprintf(
+			"cannot flush %s after publishing the new device (%s); the new state "+
+				"at %s is live but not durable.  The previous generation is kept "+
+				"at %s; the next run removes it once the state is durable.",
+			root, errText(err), stateDir, kept)}, say)
 	}
-	if err := removePrivateTree(previous); err != nil {
-		_ = err
+	if err := removeTree(previous); err != nil {
+		// The publish itself succeeded and is durable; the leftover previous
+		// tree is debris the next add run will remove.  Report it rather than
+		// swallowing the error.
+		say(fmt.Sprintf("awg-setup: cannot remove the previous state tree %s (%s); "+
+			"the new state is published and the previous state tree is left for "+
+			"the next run to remove.", previous, errText(err)))
 	}
 	previous = ""
 

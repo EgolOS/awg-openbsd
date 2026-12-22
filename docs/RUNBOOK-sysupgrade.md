@@ -2,10 +2,15 @@
 
 ## Status and stop conditions
 
-**AWG-029 remains a release blocker.** `install.sh --rollback` restores only the
-kernel; it does not restore `/sbin/ifconfig`. The manual pair procedure below is
-an operator procedure, **NOT REHEARSED in this engineering pass**. The previous
-kernel-only rehearsal is historical evidence, not a successful paired rollback.
+**Paired rollback is implemented and rehearsed in a disposable lab.** `install.sh
+--rollback` restores the recorded `/bsd` + `/sbin/ifconfig` (+ header, `awgctl`
+and relink) generation as a verified pair, keeps a safety copy of the current
+pair, and refuses a missing backup member unless the operator passes the
+explicitly unsafe `--rollback-kernel-only`. `SECURITY-AUDIT.md` (AWG-029)
+records the six disposable-guest scenarios. A real-host rollback or
+sysupgrade-recovery run has **not** been performed, so the manual pair procedure
+below remains the documented fallback; the earlier kernel-only rehearsal is
+historical evidence, not a paired rollback.
 
 Do not replace/reboot a remote production kernel without an independently tested
 provider console or rescue path. An SSH connection through the VPN being replaced
@@ -14,12 +19,15 @@ No production reboot, deployment or PF modification was executed for this work.
 
 ## Before any same-release update
 
-1. Confirm the exact supported source baseline in `UPSTREAM-TRACKING.md` and the
-   current support matrix in `ENGINEERING-REPORT.md`. 7.9 compile-only history and
-   a hypothetical next release are not installation approval.
-2. Review AWG-014: do not run root builds in a source/repository tree another user
-   or group can alter. Source verification does not prevent a later writable-tree
-   substitution. Prefer an isolated build VM and unprivileged compilation.
+1. Confirm the exact supported source baseline in `UPSTREAM-TRACKING.md`
+   (which also carries the documented support limits). 7.9 compile-only
+   history and a hypothetical next release are not installation approval.
+2. Respect the source-tree trust boundary (AWG-014): do not build from a
+   source/repository tree another user or group can alter. Source verification
+   does not prevent a later writable-tree substitution; `tree_trust` refuses
+   such a tree after resolving symlinks (the stock `root:wsrc 0775` `/usr/src`
+   is the one documented exception). Prefer an isolated build VM and the
+   unprivileged `_awgbuild` compilation path.
 3. Verify the independent management path, console credentials and stock-kernel
    recovery with the provider before scheduling downtime.
 4. Keep a private, same-release recovery **pair**, not just a kernel. As root in a
@@ -46,13 +54,16 @@ have `if_awg.h`; record that absence rather than inventing a backup.
 ## Build/stage without implying installation safety
 
 `sh install.sh --check` reports preconditions (it creates temporary log/work files,
-but does not replace base tools/kernel or alter PF). `--build-only` builds/verifies
-the kernel without installing `/bsd`, **but still modifies source/build trees and
-runs root make**. Neither mode currently closes AWG-014.
+but does not replace base tools/kernel or alter PF). `--build-only` builds and
+verifies the kernel without installing `/bsd`; it compiles through the
+unprivileged builder account (not root `make`) and checks source-tree trust
+first. `--allow-root-build` is the explicit recovery exception that compiles as
+root. Neither mode is an unprivileged sandbox.
 
-`--tools-only` and `--all` replace ifconfig; they are not a paired transaction.
-Only in a disposable lab, after taking the pair backup and resolving the build
-trust boundary, rehearse the documented installer flags:
+`--all` publishes kernel, patched `ifconfig`, header, `awgctl` and the tools as
+one generation; `--tools-only` and `--kernel-only` are the two-generation
+subset. Only in a disposable lab, after taking the pair backup and resolving the
+build trust boundary, rehearse the documented installer flags:
 
 ```sh
 # Disposable lab only, from a reviewed checkout:
@@ -115,5 +126,7 @@ an errata-modified userland source also requires reviewed manifest/patch provena
 ## Required disposable-VM rehearsals still NOT RUN
 
 Fresh install, same-release update, actual sysupgrade, interrupted/full-disk
-installation, old/new ABI combinations, paired restore and console/rescue recovery.
+installation, old/new ABI combinations, paired restore from a real
+sysupgrade/console-rescue path (the AWG-029 disposable-guest scenarios are the
+record so far) and console/rescue recovery on a real host.
 Until these pass with retained logs, do not mark this runbook verified or ship an RC.

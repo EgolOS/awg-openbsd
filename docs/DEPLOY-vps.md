@@ -6,16 +6,18 @@ OpenBSD 8.0-release with errata, GENERIC.MP, serial console through `vmctl(8)`.
 Treat provider capacity and driver overhead as unmeasured until a reproducible
 benchmark is run. The current lab is 2 vCPU / 1 GB per VM, not this target profile.
 
-**Deployment gate:** AWG-014 and AWG-029 remain release blockers. Do not use the
-installer on a production or remote-only host until trusted build isolation and
-paired recovery have been rehearsed; see `RUNBOOK-sysupgrade.md`.
+**Deployment gate:** the installer's AWG-014/AWG-029 fixes are in this tree
+(`SECURITY-AUDIT.md`), but passing checks is not production approval. Do not
+replace a remote production kernel without independent console/rescue access, a
+verified backup pair and the rehearsals listed in `RUNBOOK-sysupgrade.md`; see
+that runbook for stop conditions.
 
 **Installer walkthrough:** this page covers only what is specific to a VPS.
 Dependencies, the pinned checkout, preflight, the install modes, the first
 tunnel, the full-tunnel firewall/DNS work and recovery are in
-[`INSTALL.md`](INSTALL.md). Read that first; do not start from a one-shot
-`install.sh --all` recipe found elsewhere — at the published pin that mode stops
-in the `awgctl` build and publishes nothing (see `INSTALL.md` §0 and §3.3).
+[`INSTALL.md`](INSTALL.md). Read that first; older guides for the `v0.4.0` tag
+(where `--all` stops in the `awgctl` build, KI-01/KI-02) are out of date for
+this tag.
 
 ## 0. Before you start
 
@@ -74,7 +76,7 @@ running kernel and is a separate check.
 
 ## 3. Build and install
 
-Follow [`INSTALL.md`](INSTALL.md) §1.4 for the pinned `v0.6.1` checkout, then
+Follow [`INSTALL.md`](INSTALL.md) §1.4 for the pinned `v0.6.2` checkout, then
 §2–§4: create the `_awgbuild` account, run `doas sh install.sh --check`, then
 `--tools-only` followed by `--kernel-only`, and reboot. `git` is the only package
 you install by hand. Older pins had their own behaviour and are kept here as
@@ -116,18 +118,24 @@ Keep the console reachable: with `ddb.panic=1` a panic leaves the machine in
 ## 5. Firewall
 
 `install.sh` prints the MSS rule derived from the tunnel `MTU` it reads out of
-`/etc/amnezia/amneziawg/*.conf` (`max-mss = MTU - 40`, smallest MTU when there
-are several) and leaves `/etc/pf.conf` alone. A minimal policy fragment for a
-VPN endpoint (merge into the existing reviewed policy; do not overwrite
-administrator rules or management access) — here for a 3.1-full tunnel with
-MTU 1080:
+`/etc/amnezia/amneziawg/*.conf` (`max-mss = MTU - 40` for IPv4-only; `MTU - 60`
+when an `Address` line carries IPv6, smallest MTU when there are several) and
+leaves `/etc/pf.conf` alone. A minimal policy fragment for a VPN endpoint (merge
+into the existing reviewed policy; do not overwrite administrator rules or
+management access) — here for a dual-stack 3.1-full tunnel with MTU 1280:
 
 ```
 set skip on lo
 scrub in all
 
-# Clamp TCP MSS to awg MTU (1080 - 40 = 1040)
-match on awg scrub (max-mss 1040)
+# Clamp TCP MSS to awg MTU (1280 - 60 = 1220)
+match on awg scrub (max-mss 1220)
+
+# DNS: pass the resolver the client was given through the tunnel. Under
+# `quick', keep this rule ABOVE every per-peer `block ... quick' for the
+# same interface; otherwise the block wins and DNS dies while ping works.
+# Substitute the resolver address from the client's `DNS =` line.
+pass in quick on awg inet proto { tcp udp } from (awg:network) to 10.8.0.1 port 53
 
 block return log
 pass in on egress proto udp to (egress) port 51820
@@ -146,7 +154,11 @@ the console, not over ssh. `1380` is only the legacy 1420-MTU assumption and is
 too high for a padded 3.1 profile — derive the clamp from the generated
 config's MTU (1200 → 1160, 1080 → 1040, 1012 → 972). The resolver pass and its
 ordering rule, and the MTU caveat for 3.1 profiles, are in
-[`INSTALL.md`](INSTALL.md) §7.2–§7.3.
+[`INSTALL.md`](INSTALL.md) §7.2–§7.3. If the server also adds per-peer
+`block ... quick` rules for the tunnel subnet, every resolver `pass ... port 53`
+rule must appear **above** those blocks for the same interface: `quick` ends
+the search at the first match, so a block placed first drops every DNS query
+even though the handshake and ping succeed.
 
 ## 6. Tunnel
 

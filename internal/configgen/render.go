@@ -164,15 +164,15 @@ func setupScript(p *Params, keys map[string]any, secretVars [][2]string, awgctl,
 }
 
 func clientFileName(p *Params, peerName string) string {
-	if peerName == "server" || peerName == "manifest" {
-		panic(fmt.Sprintf("peer name %q collides with a generated file name", peerName))
-	}
 	return fmt.Sprintf("%s.%s.conf", p.Name, peerName)
 }
 
 // ServerCommands generates the server commands (awgctl, ifconfig, script).
 func ServerCommands(p *Params, keys map[string]any) map[string]any {
-	iface := p.Iface
+	// The interface name is validated by NewParams/Generate; quoting here is
+	// defense-in-depth so no value can split a shell word. A valid OpenBSD
+	// name consists of safe characters, so quoteArg returns it unchanged.
+	iface := quoteArg(p.Iface)
 	_ = keys["server_conf_path"].(string)
 
 	secretVars := [][2]string{{"AWG_PRIVATE_KEY", "server private key"}}
@@ -501,13 +501,20 @@ func PFSnippet(p *Params, keys map[string]any) map[string]any {
 			peerBlocks = append(peerBlocks, map[string]string{"peer": peerMap["name"], "line": line})
 			lines = append(lines, line)
 
-			// In resolver mode every peer family that exists gets the 53/853
+			// In resolver mode every peer family that exists gets the port-53
 			// block, whether or not p.DNS names a resolver of that family:
 			// with one IPv4 resolver a dual-stack v6 peer would otherwise have
-			// no v6 53/853 block at all, which is a DNS leak straight past the
-			// tunnel. --dns none (split profiles) still emits none of these.
+			// no v6 DNS block at all, which is a DNS leak straight past the
+			// tunnel. Port 853 is deliberately left open by default so Android
+			// Private DNS (DoT, TCP 853) works through the tunnel; --block-dot
+			// restores the strict { 53, 853 } block. --dns none (split
+			// profiles) still emits none of these.
 			if !p.DNSNone {
-				line = fmt.Sprintf("block drop in quick on %s %s proto { tcp udp } from %s to any port { 53, 853 } label \"%s\"", iface, family, src, label)
+				blockPorts := "53"
+				if p.BlockDOT {
+					blockPorts = "53, 853"
+				}
+				line = fmt.Sprintf("block drop in quick on %s %s proto { tcp udp } from %s to any port { %s } label \"%s\"", iface, family, src, blockPorts, label)
 				peerBlocks = append(peerBlocks, map[string]string{"peer": peerMap["name"], "line": line})
 				lines = append(lines, line)
 			}

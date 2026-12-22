@@ -9,6 +9,13 @@ missing from this driver too.
 This document records the baseline we ported from, what we changed, and the
 procedure for moving the baseline forward.
 
+**Tooling scope.** `build/awg-dev`, `make check-upstream`, `make
+check-citations`, the Python/Go test suites and the lab scripts named below
+exist only in the private development repository. The public tree carries
+`tools/upstream/8.0.sha256`, `src/`, the generated patch and the Go tools; its
+verification commands are `sh generate-patch.sh --check`, `make go-build` and
+`make check` (`sh -n`, patch check, and `go vet`/`go build` when Go is present).
+
 ## 1. Baseline
 
 | Item | Value |
@@ -57,9 +64,9 @@ installer stops with `conf/files patch failed` instead of building a kernel that
 cannot link. That failure mode is intentional.
 
 Renaming: the copy uses `awg_*` for everything the stock file calls `wg_*` (and
-`AWG_*` for `WG_*`). `awg-dev upstream-diff` applies the same rename map to the
-stock text before comparing, so an untouched function compares equal even though
-every identifier differs.
+`AWG_*` for `WG_*`). `awg-dev upstream-diff` (development repository) applies
+the same rename map to the stock text before comparing, so an untouched function
+compares equal even though every identifier differs.
 
 ## 3. Divergence inventory (measured)
 
@@ -91,7 +98,16 @@ itself: `awg_classify`, `awg_send_junk`, `awg_send_ispecs`, `awg_content_padding
 `awg_random_trailer`, `awg_hp_init`, `awg_ispec_parse`/`awg_ispec_free`,
 `awg_range_*`, the timing helpers, and `awg_reset_3_1`.
 
-Regenerate this table whenever the driver changes:
+Local hardening added after the 90147e3 measurement (review round 2026-12-23):
+effective timing-margin validation in `awg_ioctl_check`, two-phase atomic
+`SIOCSAWG` commit, `sc_aip_lock` read protection across `awg_aip_lookup`
+(plus `smr_read_enter/leave`), and `sc_index_mtx` protection for the
+`p_unused_index` freelist pop/push. The last two address concurrency defects
+also present in stock OpenBSD 8.0 `if_wg.c`/`wg_noise.c`; the divergence table
+below predates these changes and should be regenerated with the command that
+follows.
+
+Regenerate this table whenever the driver changes (development repository only):
 
 ```sh
 build/awg-dev upstream-diff --tree /usr/src/sys      # on an OpenBSD host
@@ -116,14 +132,17 @@ Do this in a scratch copy, never in the tree a running server builds from.
    `.orig`) and `kern/kern_pledge.c.awg` (the patched copy). A file that
    disappeared upstream is a finding, not a nuisance.
 4. Regenerate the patch artifact: `sh generate-patch.sh`. The
-   `sys/kern/kern_pledge.c` section is a `diff -u` of
-   `src/kern_pledge.c.orig` against `src/kern_pledge.c`, so it only picks up
-   the re-vendored stock once steps 2 and 3 are done.
-5. `make check-upstream` (part of `make check`) must be green in the same
-   commit: it compares the recorded digest, the vendored pair and the patch
-   hunk (§9). Steps 2–5 are one commit; a baseline move that refreshes only
-   some of them is exactly what the gate rejects.
-6. `build/awg-dev upstream-diff --tree <new tree> --release <new>`.
+   `sys/kern/kern_pledge.c` and `sys/conf/files` sections are `diff -u`
+   output of `src/kern_pledge.c.orig`/`src/kern_pledge.c` and
+   `src/conf_files.orig`/`src/conf_files`; replace `src/conf_files.orig`
+   with the new release's `sys/conf/files` and regenerate `src/conf_files`
+   so both pick up the re-vendored stock once steps 2 and 3 are done.
+5. `make check-upstream` (part of `make check` in the development repository)
+   must be green in the same commit: it compares the recorded digest, the
+   vendored pair and the patch hunk (§9). Steps 2–5 are one commit; a baseline
+   move that refreshes only some of them is exactly what the gate rejects.
+6. `build/awg-dev upstream-diff --tree <new tree> --release <new>` (development
+   repository).
    A `MISMATCH` on the *old* manifest is expected here — it tells you the tree
    changed; the function report is what matters.
 7. Read the upstream diff for the functions listed as `modified`. For each:
@@ -131,8 +150,8 @@ Do this in a scratch copy, never in the tree a running server builds from.
    - small AWG delta → re-apply the delta on top of the new body;
    - large delta → re-implement the AWG part against the new structure. Do not
      paste the old body over a changed upstream function.
-8. `build/awg-dev sync-check` for the same comparison across all files
-   registered in `conf/files`.
+8. `build/awg-dev sync-check` (development repository) for the same comparison
+   across all files registered in `conf/files`.
 9. Rebuild in a lab VM (`install.sh --all`), run `make check-vm`, and only then
    record the new baseline as supported in README/docs.
 10. Update this document: new row in §1, new divergence table in §3.
@@ -226,15 +245,16 @@ there is no context shift to carry:
 
 Patch application against both trees (GNU `patch`, fuzz 0, dry run):
 
-- `awg-openbsd.patch` — the five real sections apply cleanly on 8.0 and on
-  `-current` (rc 0): the four new `net/` files and the two
+- `awg-openbsd.patch` — all six unified-diff sections apply cleanly on 8.0
+  and on `-current` (rc 0): the four new `sys/net/` files, the
+  `sys/conf/files` hunks generated against the tracked OpenBSD 8.0 baseline
+  (`src/conf_files.orig`, patched side `src/conf_files`), and the two
   `sys/kern/kern_pledge.c` hunks (PLEDGE_INET ioctl group + `net/if_awg.h`
-  include, AWG-038). The `sys/conf/files` block is not a unified-diff hunk:
-  it is a text-match block (`@@ pseudo-device wg: ifnet`, no line numbers)
-  that GNU `patch` skips while exiting 0, which is why the dry run prints
-  exactly five `checking file` lines. `install.sh` applies it with `awk`
-  text-matching, and its anchors are present in both trees because the file
-  is byte-identical — the digest equality is the evidence, not `patch`.
+  include, AWG-038). The dry run reports six `checking file` lines.
+  `generate-patch.sh --check` also runs `patch -p0 --dry-run` against a
+  small baseline tree, so a non-unified block fails the gate; `install.sh`
+  still applies `conf/files` with `awk` text-matching and the file is
+  byte-identical between the two trees.
 - `sbin/ifconfig/ifconfig_awg.patch` — 8/8 hunks apply cleanly on both
   (rc 0). `install.sh` uses `patch -C -F 0` on OpenBSD, the strictest mode;
   the recorded `sbin/ifconfig/ifconfig.c` digest in
@@ -252,8 +272,9 @@ fetched `conf/files`, `upstream-probe.log`).
 
 ## 9. Automated digest-drift gate
 
-`make check-upstream` runs `awg-dev upstream-digest`, which fails
-(rc 1) when the recorded digest and the vendored stock stop agreeing:
+`make check-upstream` (development repository) runs `awg-dev upstream-digest`,
+which fails (rc 1) when the recorded digest and the vendored stock stop
+agreeing:
 
 1. `sha256(src/kern_pledge.c.orig)` must equal the manifest's
    `kern/kern_pledge.c` entry.

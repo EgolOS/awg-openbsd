@@ -4,8 +4,10 @@
 
 This is a maintenance policy, not a record that errata were installed. No
 `syspatch`, `sysupgrade`, production kernel replacement or reboot was executed
-in the current engineering pass. AWG-014 and AWG-029 remain blockers; consult
-`RUNBOOK-sysupgrade.md` for pair backups, stop conditions and recovery limitations.
+for this document. AWG-014 (privileged builds from writable trees) and AWG-029
+(ifconfig backup and paired rollback) are fixed in the current installer — see
+`SECURITY-AUDIT.md`; consult `RUNBOOK-sysupgrade.md` for the backup pair, stop
+conditions and remaining recovery limitations.
 
 A base-system binary update does not prove the custom AWG kernel contains that
 fix. A custom build from an old source tree remains old even when `syspatch -l`
@@ -36,20 +38,28 @@ reviewer result. Do not interpret a successful HTTPS fetch as signature verifica
 | Official AmneziaWG Go/Linux or supported client fix | Pin source/client revisions, compare wire semantics and execute affected interop |
 | Unrelated subsystem | Document why not applicable; do not infer from filename alone |
 
-Run `awg-dev upstream-diff --tree <verified-src>/sys --release 8.0` against the
-supported baseline first. It also checks sibling `sbin/ifconfig/ifconfig.c`.
-A changed/errata-patched source should report MISMATCH: review and record the new
-provenance rather than silently updating a digest to make a gate green.
-Use `awg-dev sync-check --base OLD/net/if_wg.c --new NEW/net/if_wg.c` for the
-specific upstream delta. Candidate releases do not become supported by compiling.
+In the development repository, run
+`build/awg-dev upstream-diff --tree <verified-src>/sys --release 8.0` against
+the supported baseline first. It also checks sibling
+`sbin/ifconfig/ifconfig.c`. A changed/errata-patched source should report
+MISMATCH: review and record the new provenance rather than silently updating a
+digest to make a gate green. Use
+`build/awg-dev sync-check --base OLD/net/if_wg.c --new NEW/net/if_wg.c` for the
+specific upstream delta. Those developer tools are not part of the exported
+public tree. Candidate releases do not become supported by compiling.
 
 ## Build and acceptance order
 
 1. Verify and record source archives, errata revisions, patch identities and the
    AWG commit in an isolated, clean build VM of the exact supported release.
 2. Compile unprivileged where feasible. Privileged installation must not execute
-   makefiles from writable/untrusted trees. The current installer still needs
-   work here (AWG-014); `--build-only` is not an unprivileged sandbox.
+   makefiles from writable/untrusted trees: the installer uses the `_awgbuild`
+   account for `config`/`make`, and `tree_trust` refuses a source tree another
+   user or group can write (after resolving symlinks). `--build-only` builds
+   through that builder account and does not install `/bsd`;
+   `--allow-root-build` is the explicit recovery exception that compiles as
+   root. Neither mode is an unprivileged sandbox — use an isolated clean build
+   VM.
 3. Stage and validate the artifact and corresponding patched ifconfig/header.
 4. Boot the new kernel in a disposable VM, verify identity, exercise negative
    input/lifecycle/concurrency gates and the relevant real-peer interoperability.

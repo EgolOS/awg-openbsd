@@ -114,6 +114,18 @@ func (t Table) String() string {
 	}
 }
 
+// RawMTU returns the MTU value as written in the file.
+func (i *Interface) RawMTU() string { return i.rawMTU }
+
+// RawListenPort returns the ListenPort value as written in the file.
+func (i *Interface) RawListenPort() string { return i.rawListenPort }
+
+// RawTable returns the Table value as written in the file.
+func (i *Interface) RawTable() string { return i.rawTable }
+
+// RawKeepalive returns the PersistentKeepalive value as written in the file.
+func (p *Peer) RawKeepalive() string { return p.rawKeepalive }
+
 // Has reports whether a scalar key was present in the file. It is how an
 // absent value is told apart from a zero one.
 func (i *Interface) Has(key string) bool {

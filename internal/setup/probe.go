@@ -55,6 +55,12 @@ const (
 	ExitCorruptState    = 12
 	ExitUnsafeStateDir  = 13
 	ExitNoManagedState  = 14
+	// ExitNotDurable means the publish rename succeeded but the state root
+	// could not be flushed: the new state is live and the previous copy is kept.
+	ExitNotDurable = 15
+	// ExitInterruptedPublish means --status found a `.previous.` tree left by
+	// a publish that stopped before it finished cleaning up.
+	ExitInterruptedPublish = 16
 
 	// Installer classification verdicts
 	InstallerInstalled = "installed"
@@ -514,18 +520,12 @@ func asciiString(b []byte) (string, error) {
 
 // IsTTY returns whether stdin/stdout are a TTY.
 func (p *SystemProbes) IsTTY() bool {
-	// Stat the real descriptors. Wrapping fd 0/1 in os.NewFile and closing the
-	// wrapper closes the descriptor itself, which is why a rooted run computed
-	// the plan, rendered it, and wrote it into a closed stdout: nothing printed.
-	isStdinTTY := false
-	isStdoutTTY := false
-	if f, err := os.Stdin.Stat(); err == nil {
-		isStdinTTY = (f.Mode() & os.ModeCharDevice) != 0
-	}
-	if f, err := os.Stdout.Stat(); err == nil {
-		isStdoutTTY = (f.Mode() & os.ModeCharDevice) != 0
-	}
-	return isStdinTTY && isStdoutTTY
+	// Ask the terminal itself (termios ioctl), not the file mode: /dev/null is
+	// ModeCharDevice and is not a terminal.  Use the descriptors directly;
+	// wrapping fd 0/1 in os.NewFile and closing the wrapper closes the
+	// descriptor itself, which is why a rooted run computed the plan, rendered
+	// it, and wrote it into a closed stdout: nothing printed.
+	return isTerminalFD(int(os.Stdin.Fd())) && isTerminalFD(int(os.Stdout.Fd()))
 }
 
 // EUID returns the effective UID.

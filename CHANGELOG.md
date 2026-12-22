@@ -8,6 +8,47 @@ tested as a unit.
 Findings are numbered (`AWG-0xx`) and tracked with state and regression test in
 [`docs/SECURITY-AUDIT.md`](docs/SECURITY-AUDIT.md).
 
+## [v0.6.2] — 2026-12-22
+
+Hardening and fix release on the `v0.6.1` tree. Release notes are in
+[`docs/RELEASE-NOTES-v0.6.2.md`](docs/RELEASE-NOTES-v0.6.2.md).
+
+- **Driver and `awgctl` hardening.** `awg_aip_lookup()` takes `sc_aip_lock`
+  read and an SMR read section across `a_peer`; the index freelist and hash
+  insert are protected by `sc_index_mtx`, and a missing `awg_index_drop()` is a
+  no-op. Effective rekey/reject timing margins are validated after clamping.
+  `awgctl` resolves hostname endpoints before `unveil`, commits `SIOCSAWG`
+  atomically (a busy port preserves the old key/port), and infers `Version =
+  3.1` for versionless 3.1 configs while still refusing explicit
+  `Version = legacy` with 3.1 keys.
+- **Go `awg-quick` and generator review fixes.** The detached route monitor,
+  multi-line `route -n monitor` record matching, exclusive DNS backup,
+  `doas(1)` re-exec, hostname route teardown, endpoint-direct route union and
+  IPv6 canonicalisation are implemented and pinned by tests. The generator
+  refuses unsafe names/overwrites/duplicate peers, validates profiles and
+  families, sorts manifest keys like the Python oracle, and documents the
+  intentional single-resolver `DNS` duplication. `awg-setup --version` and the
+  state publish/durability fixes ship; the installer rollback banner now names
+  the restored kernel and `--uninstall` preserves configs unless
+  `--purge-configs` is passed.
+- **IPv6-safe MTU defaults.** `--path-mtu` now defaults to 1480 instead of 1280,
+  so `3.1-full` derives tunnel MTU 1280 — the IPv6 minimum; below 1280 Android's
+  `VpnService` refuses an IPv6 address with `Cannot set address` and IPv6 paths
+  do not fit. A dual-stack tunnel whose MTU is still below 1280 (for example
+  `--path-mtu 1280 --dual-stack` or `max`) now carries a warning pointing at
+  `--path-mtu`/padding. Dual-stack PF snippets and `install.sh` clamp MSS to
+  `MTU − 60` (IPv6 + TCP headers) instead of `MTU − 40`; IPv4-only stays at
+  `MTU − 40`, and `install.sh` picks `− 60` when an `Address` line contains
+  IPv6.
+- **Android Private DNS (DoT) works out of the box.** The default per-peer PF
+  block now blocks only port 53 to non-resolver addresses; port 853 stays open
+  through the tunnel so a named Private DNS provider (DoT) works with the setting
+  left on, while DNS still exits via the VPN. Pass `--block-dot` to restore the
+  strict `{ 53, 853 }` block; the choice is recorded in the manifest as
+  `block_dot` so `peer` preserves it. Port-53 resolver passes and ordering are
+  unchanged; Android's *Automatic* Private DNS mode still needs a DoT listener
+  on the tunnel resolver and is documented as such.
+
 ## [v0.6.1] — 2026-12-15
 
 Fix release on the `v0.6.0` tree. The kernel, patched `ifconfig`, `awgctl` and

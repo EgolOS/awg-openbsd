@@ -3,9 +3,11 @@
 package quick
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +20,33 @@ import (
 // never re-executes itself through doas(1). The parity harness sets it, and so
 // do these tests.
 const NoReexecEnv = "AWG_QUICK_NO_REEXEC"
+
+// effectiveUID is os.Geteuid, a variable so a test can simulate a non-root
+// caller without actually invoking doas(1).
+var effectiveUID = os.Geteuid
+
+// isPermissionRefusal reports whether err is a config refusal caused by the
+// caller lacking read/stat permission. That is the case a non-root invocation
+// must retry through doas(1) (spec §1): the file contract itself is unchanged
+// and still runs first for root and for every other refusal class.
+func isPermissionRefusal(err error) bool {
+	var refusal *Error
+	if !errors.As(err, &refusal) {
+		return false
+	}
+	return strings.Contains(refusal.Message, "permission denied") ||
+		strings.Contains(refusal.Message, "operation not permitted")
+}
+
+// maybeReexecForConfigError retries a config refusal through doas(1) when the
+// refusal is a permission failure and the caller is not root. Root and the
+// no-reexec test seam keep the exact original refusal.
+func maybeReexecForConfigError(sys Sys, argv []string, err error, errOut io.Writer) (int, bool) {
+	if effectiveUID() == 0 || !isPermissionRefusal(err) {
+		return 0, false
+	}
+	return MaybeReexec(sys, argv, errOut)
+}
 
 // reportRefusal prints one refusal in the CLI's shape — `awg-quick: <message>`
 // on stderr — and returns its exit class. It is Python main()'s `except
@@ -37,6 +66,15 @@ func reportRefusal(err error, errOut io.Writer) int {
 func Up(argument string, sys Sys, out, errOut io.Writer) int {
 	cfg, err := LoadConfig(sys, argument)
 	if err != nil {
+		// Spec §1: a non-root caller re-executes through doas(1). A
+		// root-owned 0600 config is unreadable as the admin user, so the
+		// permission refusal is the point at which the retry must happen —
+		// before the run dies with exit 2 and never reaches the later
+		// MaybeReexec. Root and every non-permission refusal are unchanged.
+		if code, done := maybeReexecForConfigError(sys,
+			[]string{"up", argument}, err, errOut); done {
+			return code
+		}
 		return reportRefusal(err, errOut)
 	}
 	prober := Prober{Sys: sys}
@@ -85,12 +123,22 @@ func Up(argument string, sys Sys, out, errOut io.Writer) int {
 // Down is _main_down(): the config is validated when it is there, the live
 // interfaces decide what to tear down.
 func Down(argument string, sys Sys, out, errOut io.Writer) int {
+	return downWithResolver(argument, sys, out, errOut, nil)
+}
+
+// downWithResolver is Down with the §5 resolver injected; nil means
+// net.DefaultResolver. Tests use it to exercise hostname teardown without DNS.
+func downWithResolver(argument string, sys Sys, out, errOut io.Writer, resolver Resolver) int {
 	path := ResolveConfigPath(argument)
 	name := awgconf.ConfigName(path)
 	var cfg *awgconf.Config
 	if exists(sys, path) {
 		loaded, err := LoadConfig(sys, argument) // §4: parse before any mutation
 		if err != nil {
+			if code, done := maybeReexecForConfigError(sys,
+				[]string{"down", argument}, err, errOut); done {
+				return code
+			}
 			return reportRefusal(err, errOut)
 		}
 		cfg = loaded
@@ -113,7 +161,7 @@ func Down(argument string, sys Sys, out, errOut io.Writer) int {
 	if code, done := MaybeReexec(sys, []string{"down", argument}, errOut); done {
 		return code
 	}
-	return (&Runner{Sys: sys, Out: out, Err: errOut}).teardown(cfg, name, owned)
+	return (&Runner{Sys: sys, Out: out, Err: errOut, Resolver: resolver}).teardown(cfg, name, owned)
 }
 
 // Show is cmd_show(): the kernel state of one interface, or of every awgN.
@@ -136,7 +184,10 @@ func Show(argument *string, sys Sys, out, errOut io.Writer) int {
 	}
 	views := make([]*InterfaceView, 0, len(names))
 	for _, iface := range names {
-		text, ok := InspectInterface(sys, iface)
+		text, ok, err := InspectInterface(sys, iface)
+		if err != nil {
+			return reportRefusal(err, errOut)
+		}
 		if !ok {
 			continue
 		}
@@ -151,7 +202,7 @@ func Show(argument *string, sys Sys, out, errOut io.Writer) int {
 // the first as the exit code (either the re-exec was refused, or it happened
 // and this process no longer exists).
 func MaybeReexec(sys Sys, argv []string, errOut io.Writer) (int, bool) {
-	if os.Geteuid() == 0 || sys.Getenv(NoReexecEnv) == "1" {
+	if effectiveUID() == 0 || sys.Getenv(NoReexecEnv) == "1" {
 		return 0, false
 	}
 	doas := lookupDoas(sys)
@@ -251,48 +302,84 @@ func (r *Runner) routeRemovals(cfg *awgconf.Config, iface string) []routeRemoval
 			description: fmt.Sprintf("route %s through %s", route.Network, iface),
 		})
 	}
-	peers := resolvedFromConfig(cfg)
-	for _, peer := range cfg.Peers {
-		if peer.EndpointIP == "" {
+	peers := r.resolvedForDown(cfg)
+	seen := make(map[string]bool, len(peers))
+	for _, peer := range peers {
+		if peer.IP == "" {
 			continue
 		}
-		code, stdout, _ := r.exec(
-			[]string{RoutePath, "-n", "get", peer.EndpointIP}, nil, nil)
-		gateway, found := "", false
-		if code == 0 {
-			gateway, found = ParseGateway(stdout)
-		}
-		if !found {
-			r.logf("awg-quick: warning: no route to endpoint %s: a host "+
-				"route for it, if any, stays behind", peer.EndpointIP)
-			continue
-		}
-		for _, route := range EndpointDirectRoutes(peers, peer.EndpointIP,
-			gateway, iface) {
-			step := routeStep(route, iface)
+		for _, route := range EndpointDirectRoutes(peers, peer.IP, "", iface) {
+			address := strings.SplitN(route.Network, "/", 2)[0]
+			if seen[address] {
+				continue
+			}
+			seen[address] = true
 			removals = append(removals, routeRemoval{
-				argv: step.Undo.Argv,
-				description: fmt.Sprintf("host route for endpoint %s",
-					strings.SplitN(route.Network, "/", 2)[0]),
+				argv:        hostRouteDeleteArgv(address, route.Family),
+				description: fmt.Sprintf("host route for endpoint %s", address),
 			})
 		}
 	}
 	return removals
 }
 
-// resolvedFromConfig is the resolved-peer view of a config whose endpoint
-// addresses came from the file itself (a literal Endpoint) — what `down`,
-// which never resolves a name, has to work with.
-func resolvedFromConfig(cfg *awgconf.Config) []ResolvedPeer {
+// resolvedForDown is the resolved-peer view of a config during `down`.
+//
+// A literal endpoint is normalised (the same canonical text `up` planned with).
+// A hostname endpoint is resolved again best effort — nothing is cached across
+// runs — so the host route of step 10 can still be deleted when the name is
+// gone from the config's point of view only through DNS. If resolution fails,
+// the peer stays in the list with no address so its AllowedIPs still count in
+// the §6 step 10 union, and a warning names the host and the route that may
+// stay behind.
+func (r *Runner) resolvedForDown(cfg *awgconf.Config) []ResolvedPeer {
+	resolver := r.Resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
 	peers := make([]ResolvedPeer, 0, len(cfg.Peers))
 	for _, peer := range cfg.Peers {
-		peers = append(peers, ResolvedPeer{
-			Peer: peer,
-			IP:   peer.EndpointIP,
-			Port: peer.EndpointPort,
-		})
+		item := ResolvedPeer{Peer: peer}
+		switch {
+		case peer.Endpoint == "":
+		case peer.EndpointIsLiteral:
+			item.IP = canonicalEndpointIP(peer.EndpointHost)
+			item.Port = peer.EndpointPort
+		default:
+			infos, err := resolver.LookupIPAddr(context.Background(), peer.EndpointHost)
+			if err != nil {
+				r.logf("awg-quick: warning: cannot resolve endpoint %s while "+
+					"tearing down: %s; a stale host route for it, if any, stays behind",
+					peer.EndpointHost, resolveError(err))
+				peers = append(peers, item)
+				continue
+			}
+			candidates := endpointCandidates(infos, peer.EndpointPort)
+			if len(candidates) == 0 {
+				r.logf("awg-quick: warning: cannot resolve endpoint %s while "+
+					"tearing down: no address; a stale host route for it, if any, "+
+					"stays behind", peer.EndpointHost)
+				peers = append(peers, item)
+				continue
+			}
+			chosen := ChooseEndpoint(cfg, candidates)
+			item.IP = canonicalEndpointIP(chosen.IP)
+			item.Port = chosen.Port
+		}
+		peers = append(peers, item)
 	}
 	return peers
+}
+
+// hostRouteDeleteArgv is the §6 step 10 host route delete `down` runs: the
+// destination identifies the route, so no gateway is needed and a changed or
+// unreachable gateway cannot leave the route behind.
+func hostRouteDeleteArgv(address string, family int) []string {
+	argv := []string{RoutePath, "delete"}
+	if family == 6 {
+		argv = append(argv, "-inet6")
+	}
+	return append(argv, "-host", address)
 }
 
 // restoreDNS is _restore_dns(): put the backup back and remove it; the backup

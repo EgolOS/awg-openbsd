@@ -4,7 +4,6 @@ package configgen
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net/netip"
 	"os"
@@ -27,13 +26,16 @@ func BuildKeys(p *Params, source *KeySource, peerName, peerAddress string, peerI
 	keys["server_public"] = KeyToBase64(&pub)
 
 	if p.is31() {
-		if _, ok := p.Fields["HeaderProtectionKey"]; ok {
-			if regenHPK {
+		if v, ok := p.Fields["HeaderProtectionKey"]; ok {
+			if regenHPK || v == "<generated>" {
+				if !regenHPK {
+					return nil, refuse("HeaderProtectionKey has no persisted value: refusing to write the <generated> placeholder")
+				}
 				hpk := source.RandomKey("hpk")
 				keys["hpk"] = base64Encode(hpk)
 				p.Fields["HeaderProtectionKey"] = keys["hpk"].(string)
 			} else {
-				keys["hpk"] = p.Fields["HeaderProtectionKey"]
+				keys["hpk"] = v
 			}
 		}
 	} else {
@@ -70,6 +72,11 @@ func BuildKeys(p *Params, source *KeySource, peerName, peerAddress string, peerI
 	names := []string{peerName}
 	if peerName == "" {
 		names[0] = "client"
+	}
+	for _, name := range names {
+		if err := validatePeerName(name); err != nil {
+			return nil, err
+		}
 	}
 	for i, name := range names {
 		priv := source.PrivateKey(fmt.Sprintf("peer:%d:%s", peerIndex, name))
@@ -166,11 +173,12 @@ func CmdNew(args *ParamsArgs, outdir string) error {
 		return err
 	}
 
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(manifest); err != nil {
+	body, err := encodeJSONSorted(manifest)
+	if err != nil {
 		return err
 	}
-	fmt.Println()
+	if _, err := os.Stdout.Write(body); err != nil {
+		return err
+	}
 	return nil
 }

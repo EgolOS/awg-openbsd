@@ -33,19 +33,21 @@ type Sys interface {
 	Lstat(path string) (os.FileInfo, error)
 	ReadFile(path string) ([]byte, error)
 	WriteFile(path string, data []byte, mode os.FileMode) error
+	CreateExclusive(path string, data []byte, mode os.FileMode) error
 	Remove(path string) error
 	Getenv(key string) string
+	StartDetached(argv []string) (int, error)
+	Terminate(pid int) error
+	OpenStream(argv []string) (awgsys.LineStream, error)
 }
 
 // The remaining absolute program path of sbin/awg-quick. IFCONFIG, ROUTE and
 // SHELL live in step.go; this one the DNS warnings run.
 const PgrepPath = "/usr/bin/pgrep"
 
-// MonitorPIDTemplate is the §13 item 8 pid file, one per interface. The Go
-// port does not start the monitor (docs/KNOWN-ISSUES.md); the template stays
-// here so `down` can report a pid file a Python run left behind instead of
-// silently leaking it.
-const MonitorPIDTemplate = "/var/run/awg-quick-monitor.%s"
+// MonitorPIDTemplate is the §13 item 8 pid file, one per interface; the
+// detached route monitor writes it and `down` reads it to stop the child.
+const MonitorPIDTemplate = "/var/run/awg-quick-monitor.%s.pid"
 
 // RequiredOwner is the uid every config file and every ancestor must have
 // (spec §2). It is a variable-shaped constant so a test can reason about it,
@@ -269,10 +271,20 @@ func firstInvalidUTF8(data []byte) int {
 // InterfaceLine is `^(awg[0-9]+):` — the interface names `ifconfig -a` lists.
 var interfaceLine = regexp.MustCompile(`^(awg[0-9]+):`)
 
+// probeTimeout is the deadline every read-only host probe gets (E-03). It is
+// a variable only so a test can shrink it; production uses DefaultTimeout.
+var probeTimeout = DefaultTimeout
+
 // ListInterfaces is System.list_interfaces(): every awgN present, in
 // `ifconfig -a` order.
 func ListInterfaces(sys Sys) ([]string, error) {
-	code, stdout, stderr := run(sys, []string{IfconfigPath, "-a"}, nil, nil, 0)
+	code, stdout, stderr, err := runWithErr(sys,
+		[]string{IfconfigPath, "-a"}, nil, nil, probeTimeout)
+	if errors.Is(err, awgsys.ErrTimeout) {
+		return nil, refuse(ExitPrecondition,
+			"ifconfig -a timed out after %s; the interface list is unknown",
+			probeTimeout)
+	}
 	if code != 0 {
 		return nil, refuse(ExitPrecondition, "ifconfig -a failed: %s",
 			detailText(stderr, stdout, code))
@@ -289,14 +301,26 @@ func ListInterfaces(sys Sys) ([]string, error) {
 }
 
 // InspectInterface is inspect_interface(): `ifconfig <iface>` and the marker
-// its description carried. The second result is false when the interface
-// cannot be read, which is the oracle's (None, None).
-func InspectInterface(sys Sys, iface string) (string, bool) {
-	code, stdout, _ := run(sys, []string{IfconfigPath, iface}, nil, nil, 0)
-	if code != 0 {
-		return "", false
+// its description carried. ok is false when the interface cannot be read,
+// which is the oracle's (None, None); err is non-nil only when the probe did
+// not complete (a timeout), so a hung probe is never reported as absent.
+func InspectInterface(sys Sys, iface string) (text string, ok bool, err error) {
+	code, stdout, stderr, err := runWithErr(sys,
+		[]string{IfconfigPath, iface}, nil, nil, probeTimeout)
+	if errors.Is(err, awgsys.ErrTimeout) {
+		return "", false, refuse(ExitPrecondition,
+			"ifconfig %s timed out after %s; cannot tell whether the interface exists: %s",
+			iface, probeTimeout, detailText(stderr, stdout, code))
 	}
-	return stdout, true
+	if err != nil {
+		return "", false, refuse(ExitPrecondition,
+			"ifconfig %s failed to run: %s",
+			iface, detailText(stderr, stdout, code))
+	}
+	if code != 0 {
+		return "", false, nil
+	}
+	return stdout, true, nil
 }
 
 // InspectHost is the read-only interface probe of spec §9: every awgN and the
@@ -308,7 +332,10 @@ func InspectHost(sys Sys) ([]Inspected, error) {
 	}
 	inspected := make([]Inspected, 0, len(names))
 	for _, iface := range names {
-		text, ok := InspectInterface(sys, iface)
+		text, ok, err := InspectInterface(sys, iface)
+		if err != nil {
+			return nil, err
+		}
 		if !ok {
 			inspected = append(inspected, Inspected{Iface: iface})
 			continue
@@ -392,6 +419,30 @@ func (p Prober) Candidates(cfg *awgconf.Config) (map[string][]Candidate, error) 
 		candidates[peer.Endpoint] = list
 	}
 	return candidates, nil
+}
+
+// endpointCandidates is _endpoint_candidates(): getaddrinfo rows into the
+// de-duplicated Candidate list §5 chooses from.
+func endpointCandidates(infos []net.IPAddr, port int) []Candidate {
+	seen := make(map[string]bool, len(infos))
+	list := make([]Candidate, 0, len(infos))
+	for _, info := range infos {
+		if info.IP == nil {
+			continue
+		}
+		ip := info.IP.String()
+		key := fmt.Sprintf("%s/%d", ip, port)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		family := 4
+		if info.IP.To4() == nil {
+			family = 6
+		}
+		list = append(list, Candidate{IP: ip, Port: port, Family: family})
+	}
+	return list
 }
 
 // resolveError is the resolver's reason in the oracle's slot. The text itself

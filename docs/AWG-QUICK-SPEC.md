@@ -1,9 +1,10 @@
 # Specification: `awg-quick` for OpenBSD 8.0
 
-> **Status at `v0.6.1`:** this is the specification the Python implementation
-> (`sbin/awg-quick`) was written to, and that implementation is now the parity
-> oracle. The command the tree ships is the Go port (`cmd/awg-quick`), which is
-> held to this document by `tests/parity/` and by §8 of
+> **Status at `v0.6.2`:** this is the specification the Python implementation
+> (`sbin/awg-quick`, which lives only in the private development repository as
+> the parity oracle and is not part of the exported public tree) was written to.
+> The command the tree ships is the Go port (`cmd/awg-quick`), which is held to
+> this document by `tests/parity/` in the development repository and by §8 of
 > `GO-PORT.md`. Line citations below still point at the oracle.
 
 Normative specification for an independent implementation of the tunnel
@@ -166,7 +167,7 @@ values through and turns a driver refusal into the failure path of §4 (§12).
 | unknown key | refuse; name the file, the line number and the key |
 | key before the first section header | refuse, same form |
 | duplicate scalar key in one section | refuse, naming the key and both line numbers |
-| duplicate value inside one list (`DNS = 10.8.0.1, 10.8.0.1`) | accept — generated files contain it (`docs/KNOWN-ISSUES.md:413-424`) |
+| duplicate value inside one list (`DNS = 10.8.0.1, 10.8.0.1`) | accept — generated client files intentionally repeat a single resolver for the Amnezia importer regex (`docs/KNOWN-ISSUES.md` KI-17, `docs/AWG-CONFIG-GEN.md`) |
 | empty value (`MTU =`) | refuse, naming the key |
 | out-of-range value | refuse, naming the key, the value and the range |
 | missing `PrivateKey`, `Address`, peer `PublicKey`, peer `AllowedIPs` | refuse, naming the section and the key |
@@ -280,8 +281,10 @@ The order below is normative; each step states why it sits where it does.
     route, the last step is the route monitor: a double-forked, `setsid` child
     whose stdio is `/dev/null`, whose pid is written to
     `/var/run/awg-quick-monitor.<iface>.pid`, and which reads
-    `route -n monitor`. For an `RTM_*` message that mentions `default` or one of
-    the endpoints it re-reads `route -n get <endpoint>`, deletes the old host
+    `route -n monitor`. OpenBSD prints one record over several lines: match the
+    whole record (the `RTM_*` header plus the sockaddrs line that names
+    `default` or one of the endpoints), once per record. For such a record it
+    re-reads `route -n get <endpoint>`, deletes the old host
     route (a failing delete is tolerated) and re-adds `-host <endpoint>
     <gateway>`; a missing gateway or a failing add is a warning on the monitor's
     stderr, never a crashed or failed run. It exits when `ifconfig <iface>`

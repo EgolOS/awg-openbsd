@@ -15,7 +15,7 @@ terms.
 These name their licence in the file itself — the full ISC permission text, or
 the SPDX identifier — so the notice travels with the file:
 
-- `sbin/awg-quick` (SPDX `ISC` in its header)
+- `cmd/*` and `internal/*` Go sources (each carries `// SPDX-License-Identifier: ISC` in its header)
 - `sbin/awgctl/awgctl.c`, `sbin/awgctl/awgctl.8`
 - `src/awg_noise.c`, `src/awg_noise.h`
 - `src/if_awg.c`, `src/if_awg.h`
@@ -36,11 +36,11 @@ tools/check-goldens.sh:1        #!/bin/sh
 ```
 
 They are covered by the top-level `LICENSE`, like the rest of the tree that has
-no header of its own. The Go sources carry `// SPDX-License-Identifier: ISC`,
-and so do the Python sources that remain in the tree as the parity oracle
-(`sbin/awg-quick`, `sbin/awg-setup`) — those two are the only Python programs
-left, they are not installed, and they leave the tree once the frozen goldens
-are the accepted record (docs/FROZEN-GOLDENS.md).
+no header of its own. The Go sources carry `// SPDX-License-Identifier: ISC`.
+No Python file ships in this tree: the three shipped tools are the Go binaries
+under `cmd/`, and the Python parity oracle (`sbin/awg-quick`, `sbin/awg-setup`,
+`tools/awg-config-gen`) lives only in the private development repository. It is
+not installed and is not part of the exported public tree (`PROVENANCE.md`).
 
 ## The upstream-attribution rule
 

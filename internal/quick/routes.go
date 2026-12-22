@@ -84,22 +84,19 @@ func TunnelRoutes(cfg *awgconf.Config) []Route {
 }
 
 // EndpointDirectRoutes is endpoint_direct_routes(): the §6 step 10 host route,
-// if endpointIP falls inside one of the AllowedIPs of the peer that owns it.
+// if endpointIP falls inside any AllowedIPs entry across the peers' routes.
 //
-// Only the peer that owns this endpoint is considered: routing another peer's
-// handshake out of this peer's tunnel route would install a route for no
-// reason. Returns zero or one Route.
+// Spec §6 step 10 asks whether the endpoint is inside any AllowedIPs entry,
+// not only the entry of the peer that owns it: the union of all peers' routes
+// is what step 9 sends through the tunnel, so an endpoint matched by another
+// peer's AllowedIPs would loop just the same. Returns zero or one Route.
 func EndpointDirectRoutes(peers []ResolvedPeer, endpointIP, gateway, iface string) []Route {
 	address, err := netip.ParseAddr(endpointIP)
 	if err != nil {
 		return nil
 	}
 	for _, resolved := range peers {
-		if resolved.IP == "" {
-			continue
-		}
-		owner, err := netip.ParseAddr(resolved.IP)
-		if err != nil || owner != address {
+		if resolved.Peer == nil {
 			continue
 		}
 		for _, value := range resolved.Peer.AllowedIPs {

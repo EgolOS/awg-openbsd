@@ -31,20 +31,28 @@ type Params struct {
 	Subnets   []netip.Prefix
 	// NAT6 is the operator's global IPv6 address for NAT66. Empty means "emit
 	// no inet6 nat-to rule at all": see PFSnippet for why.
-	NAT6          string
-	DNS           []string
-	DNSLine       string
-	DNSNone       bool
-	AllowedIPs    []string
-	Keepalive     string
+	NAT6       string
+	DNS        []string
+	DNSLine    string
+	DNSNone    bool
+	AllowedIPs []string
+	Keepalive  string
+	// KeepaliveRaw is the operator's explicit --keepalive spelling ("" when
+	// the profile default was used). The manifest persists it so `peer` keeps
+	// an explicit range instead of falling back to the profile default.
+	KeepaliveRaw  string
 	PSK           bool
 	TrailerBudget int
 	Excludes      []string
-	Allocator     *Allocator
-	Fields        map[string]string
-	Protocol      string
-	MTU           MTUInfo
-	Seeded        bool
+	// BlockDOT restores the strict per-peer { 53, 853 } DNS block. The default
+	// leaves port 853 open through the tunnel so Android Private DNS (DoT)
+	// works without weakening port 53: DoT still exits via the VPN.
+	BlockDOT  bool
+	Allocator *Allocator
+	Fields    map[string]string
+	Protocol  string
+	MTU       MTUInfo
+	Seeded    bool
 }
 
 // ParamsArgs holds the raw CLI arguments for building Params.
@@ -65,6 +73,7 @@ type ParamsArgs struct {
 	MTU           *int
 	TrailerBudget int
 	Exclude       []string
+	BlockDOT      bool
 	NoPSK         bool
 	Add           string
 	Drop          string
@@ -73,6 +82,10 @@ type ParamsArgs struct {
 	Seed          string
 	PeerName      string
 	PeerAddress   string
+	// RecordedFields, when non-nil, is the exact interface field set read
+	// back from a manifest by `peer`. It replaces the profile defaults so a
+	// dropped field is not re-added and an explicit value is not replaced.
+	RecordedFields map[string]string
 	// Explicit field overrides
 	Jc                     *string
 	Jmin                   *string
@@ -111,17 +124,39 @@ func NewParams(args *ParamsArgs) (*Params, error) {
 		DualStack:     args.DualStack,
 		TrailerBudget: args.TrailerBudget,
 		Excludes:      args.Exclude,
+		BlockDOT:      args.BlockDOT,
 		PSK:           !args.NoPSK,
 		Fields:        make(map[string]string),
 		Seeded:        args.Seed != "",
 	}
 
+	if p.Name == "" {
+		p.Name = "awg"
+	}
+	if p.Iface == "" {
+		p.Iface = "awg0"
+	}
 	if p.Profile == "" {
 		p.Profile = DEFAULT_PROFILE
 	}
 	if _, ok := PROFILES[p.Profile]; !ok {
 		return nil, refuse("unknown profile %q (choose: %s)", p.Profile, strings.Join(PROFILE_ORDER, ", "))
 	}
+	if err := validateTunnelName(p.Name); err != nil {
+		return nil, err
+	}
+	if err := validateInterfaceName(p.Iface); err != nil {
+		return nil, err
+	}
+	if args.PeerName != "" {
+		if err := validatePeerName(args.PeerName); err != nil {
+			return nil, err
+		}
+	}
+	if err := validateAllowedIPs(args.AllowedIPs); err != nil {
+		return nil, err
+	}
+	p.KeepaliveRaw = args.Keepalive
 
 	var err error
 	p.Endpoint, err = resolveEndpoint(args.Endpoint, p.Port)
@@ -144,6 +179,15 @@ func NewParams(args *ParamsArgs) (*Params, error) {
 
 	if p.DualStack && !hasIPv6Subnet(p.Subnets) {
 		return nil, refuse("--dual-stack needs an IPv6 tunnel subnet: pass a second --subnet <v6-prefix> (a ULA such as fd00:dead:beef:1::/64 is the usual choice). Nothing is invented here -- an invented prefix would be a second routing decision the operator never made.")
+	}
+	if p.DualStack && !hasIPv4Subnet(p.Subnets) {
+		return nil, refuse("--subnet: an IPv6-only tunnel subnet is not supported; pass an IPv4 --subnet (and a second IPv6 --subnet with --dual-stack for IPv6)")
+	}
+	if p.DualStack {
+		v4, v6 := subnetCounts(p.Subnets)
+		if v4 != 1 || v6 != 1 {
+			return nil, refuse("--dual-stack needs exactly one IPv4 and one IPv6 tunnel subnet (got %d IPv4, %d IPv6)", v4, v6)
+		}
 	}
 
 	p.NAT6, err = parseNAT6(args.NAT6)
@@ -181,7 +225,10 @@ func NewParams(args *ParamsArgs) (*Params, error) {
 		if len(p.DNS) == 0 {
 			p.DNS = []string{DEFAULT_DNS}
 		}
-		// Repeat single resolver so the app picks it up
+		// The AmneziaWG importer's DNS regex (importController.cpp) captures
+		// two IPv4 addresses from the line; with one match it silently records
+		// no DNS.  Repeat a single resolver so the app picks it up and has
+		// exactly one resolver (KI-17, documented intentional).
 		if len(p.DNS) == 1 {
 			p.DNSLine = p.DNS[0] + ", " + p.DNS[0]
 		} else {
@@ -190,6 +237,9 @@ func NewParams(args *ParamsArgs) (*Params, error) {
 	}
 
 	p.AllowedIPs = args.AllowedIPs
+	if err := validateAllowedIPs(p.AllowedIPs); err != nil {
+		return nil, err
+	}
 	if len(p.AllowedIPs) == 0 {
 		if p.DualStack {
 			p.AllowedIPs = []string{"0.0.0.0/0", "::/0"}
@@ -217,6 +267,16 @@ func NewParams(args *ParamsArgs) (*Params, error) {
 	p.Allocator, err = NewAllocator(p.Subnets, p.Excludes)
 	if err != nil {
 		return nil, err
+	}
+	if !hasIPv4Subnet(p.Subnets) {
+		// Keep the more specific refusal for an invalid explicit peer address
+		// before rejecting the IPv6-only tunnel family itself.
+		if args.PeerAddress != "" {
+			if _, _, err := p.Allocator.claim(args.PeerAddress, "peer address"); err != nil {
+				return nil, err
+			}
+		}
+		return nil, refuse("--subnet: an IPv6-only tunnel subnet is not supported; pass an IPv4 --subnet (with --dual-stack and a second IPv6 --subnet for IPv6)")
 	}
 
 	// AWG fields: profile defaults, then --add/--drop, then explicit flags
@@ -286,6 +346,15 @@ func NewParams(args *ParamsArgs) (*Params, error) {
 	if args.NoHPK {
 		delete(p.Fields, "HeaderProtectionKey")
 	}
+	if args.RecordedFields != nil {
+		p.Fields = make(map[string]string, len(args.RecordedFields))
+		for k, v := range args.RecordedFields {
+			if v == SECRET_MARKER {
+				v = "<generated>"
+			}
+			p.Fields[k] = v
+		}
+	}
 
 	// Protocol first: validate() refuses a 3.1 field under a legacy protocol, so
 	// resolving the protocol after validation rejected every 3.1 profile (S3/S4,
@@ -316,6 +385,17 @@ func hasIPv6Subnet(subnets []netip.Prefix) bool {
 		}
 	}
 	return false
+}
+
+func subnetCounts(subnets []netip.Prefix) (v4, v6 int) {
+	for _, n := range subnets {
+		if n.Addr().Is4() {
+			v4++
+		} else if n.Addr().Is6() {
+			v6++
+		}
+	}
+	return v4, v6
 }
 
 // parseNAT6 validates the explicit NAT66 source address, returning it in its
@@ -407,6 +487,10 @@ func (p *Params) validate() error {
 
 	for _, field := range ordered {
 		value := p.Fields[field]
+		if err := validateAWGFieldValue(field, value); err != nil {
+			errors = append(errors, err.Error())
+			continue
+		}
 		spec, ok := FIELD_BY_NAME[strings.ToLower(field)]
 		if !ok {
 			errors = append(errors, field+": unknown field")
@@ -578,6 +662,30 @@ func (p *Params) validate() error {
 	return nil
 }
 
+func (p *Params) maxMSS(tunnel int) int {
+	if p.DualStack {
+		// A dual-stack clamp must fit an IPv6 TCP segment (60 bytes of
+		// IPv6+TCP headers), not just IPv4's 40.
+		return tunnel - 60
+	}
+	return tunnel - 40
+}
+
+func (p *Params) mtuWarning(tunnel, s4Hi, cpaHi, trailers int) *string {
+	notes := make([]string, 0, 2)
+	if tunnel < 1200 {
+		notes = append(notes, fmt.Sprintf("tunnel MTU %d is below 1200: this padding set costs %d bytes of MTU (S4 %d + content padding upper bound %d + trailer budget %d). A narrower --ContentPaddingAddition or a smaller --trailer-budget buys it back; --mtu overrides the derivation.", tunnel, s4Hi+cpaHi+trailers, s4Hi, cpaHi, trailers))
+	}
+	if p.DualStack && tunnel < 1280 {
+		notes = append(notes, fmt.Sprintf("dual-stack tunnel MTU %d is below the IPv6 minimum 1280: Android VpnService rejects an IPv6 address below 1280 (\"Cannot set address\") and IPv6 links require at least 1280. Raise --path-mtu (1480 gives 1280 for 3.1-full) or lower the padding/trailer budget.", tunnel))
+	}
+	if len(notes) == 0 {
+		return nil
+	}
+	w := strings.Join(notes, " ")
+	return &w
+}
+
 func (p *Params) deriveMTU(explicit *int) (MTUInfo, error) {
 	_, s4Hi, _ := parseRange(p.Fields["S4"], 1280, "S4")
 	_, cpaHi, _ := parseRange(p.Fields["ContentPaddingAddition"], 65535, "ContentPaddingAddition")
@@ -594,28 +702,23 @@ func (p *Params) deriveMTU(explicit *int) (MTUInfo, error) {
 		}
 		return MTUInfo{
 			Tunnel:     *explicit,
-			MaxMSS:     *explicit - 40,
+			MaxMSS:     p.maxMSS(*explicit),
 			Derivation: fmt.Sprintf("explicit --mtu %d (derived suggestion: %s)", *explicit, derivation),
 			Explicit:   true,
 			CostBytes:  s4Hi + cpaHi + trailers,
-			Warning:    nil,
+			Warning:    p.mtuWarning(*explicit, s4Hi, cpaHi, trailers),
 		}, nil
 	}
 	if derived < 576 {
 		return MTUInfo{}, refuse("derived MTU %d is below 576; lower S4/padding or raise --path-mtu", derived)
 	}
-	var warning *string
-	if derived < 1200 {
-		w := fmt.Sprintf("tunnel MTU %d is below 1200: this padding set costs %d bytes of MTU (S4 %d + content padding upper bound %d + trailer budget %d). A narrower --ContentPaddingAddition or a smaller --trailer-budget buys it back; --mtu overrides the derivation.", derived, s4Hi+cpaHi+trailers, s4Hi, cpaHi, trailers)
-		warning = &w
-	}
 	return MTUInfo{
 		Tunnel:     derived,
-		MaxMSS:     derived - 40,
+		MaxMSS:     p.maxMSS(derived),
 		Derivation: derivation,
 		Explicit:   false,
 		CostBytes:  s4Hi + cpaHi + trailers,
-		Warning:    warning,
+		Warning:    p.mtuWarning(derived, s4Hi, cpaHi, trailers),
 	}, nil
 }
 

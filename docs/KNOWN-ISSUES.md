@@ -1,24 +1,30 @@
 # Known issues and limitations
 
 The consolidated public list of open defects, documentation gaps and untested
-areas, as of 2026-12-09. Each entry states what was observed, how much it hurts,
-whether a workaround exists, and what would close it.
+areas, as of the published `v0.6.2` release (2026-12-22). Each entry states what
+was observed, how much it hurts, whether a workaround exists, and what would
+close it.
 
 This page is not a security advisory. Memory-safety bugs, panics and remote
 denial of service go through the private channel in [`SECURITY.md`](../SECURITY.md)
 and appear here only as an observable symptom plus an operator workaround — never
 as a trigger, a reproduction recipe or an internal mechanism.
 
-**Two revisions are in play, and the difference decides what a status means.**
+**Several revisions are in play, and the difference decides what a status means.**
 
 | Handle | Revision | Standing |
 |---|---|---|
-| Published release | tag `v0.5.0`, commit `21554c6`, `main` | the latest stable tree; **open** below means open here |
+| Published release | tag `v0.6.2`, release commit recorded in [`RELEASE-PINS.md`](RELEASE-PINS.md), `main` (plus post-tag doc/pin commits) | the latest stable tree; **open** below means open here |
+| `v0.6.1` line | tag `v0.6.1`, commit `817bddc` | the previous published release; its fixes are carried forward in `v0.6.2` |
+| `v0.5.0` line | tag `v0.5.0`, commit `21554c6` | the earlier published release; repairs recorded in the 2026-12-04 acceptance build are carried forward |
 | 2026-12-04 acceptance runtime | commit `f8103da`, which is in this history | `v0.4.0` plus the KI-01/KI-02/KI-03 repairs; its clean native installation is in the record, and `v0.5.0` carries those repairs |
 | 2026-12-03 field revision | the revision named in `docs/evidence/2026-12-03-netcup/` §2 | built on `v0.3.0` plus local repairs; not published; one mobile client on one VPS |
 
-Where a row says *repaired*, the fix is in `v0.5.0`; where it says *fixed in
-`v0.4.0`*, only the older tag carries it.
+Where a row says *repaired*, the fix is carried from the `v0.5.0` line (the
+2026-12-04 acceptance candidate) and is present in `v0.6.1` and `v0.6.2`; only
+the older `v0.4.0` tag lacks it. Where it says *fixed in `v0.4.0`* or *fixed in
+`v0.6.1`*, that historical tag carries the closing change and later releases
+carry it forward.
 
 Statuses below are stated against the published release unless a row says otherwise.
 **Nothing here is production approval.** Every observation comes from disposable
@@ -34,9 +40,10 @@ systems or from one test VPS.
 
 | Status | Meaning |
 |---|---|
-| **open** | present in the published `v0.4.0`, no published fix |
-| **fixed in `v0.4.0`** | repaired in the published tag |
-| **repaired** | repaired in the 2026-12-04 acceptance build, which `v0.5.0` carries; still open in `v0.4.0` |
+| **open** | present in the published `v0.6.2`, no published fix |
+| **fixed in `v0.6.1`** | repaired in that historical tag; carried forward in `v0.6.2` |
+| **fixed in `v0.4.0`** | repaired in that historical tag |
+| **repaired** | repaired in the `v0.5.0` line (the 2026-12-04 acceptance build) and carried in `v0.6.1` and `v0.6.2`; still open in `v0.4.0` |
 | **documented** | behaviour is intended or accepted; the page now says so |
 | **fixed** | closed, with the closing change named |
 | **not run** | no evidence either way — a coverage gap, not a pass |
@@ -49,9 +56,9 @@ systems or from one test VPS.
 | [KI-02](#ki-02) | medium | repaired | `install.sh` cannot find the `awgctl` binary it just built |
 | [KI-03](#ki-03) | low | repaired | Build artifacts are tracked in the release and hijack the object directory |
 | [KI-04](#ki-04) | medium | fixed in `v0.4.0` | `awgctl show` on a configured interface could terminate abnormally |
-| [KI-05](#ki-05) | low | open (item 1 repaired) | `install.sh --rollback` prints an empty warning and the wrong banner |
+| [KI-05](#ki-05) | low | fixed | `install.sh --rollback` prints an empty warning and the wrong banner |
 | [KI-06](#ki-06) | low | fixed in `v0.6.1` | MTU guidance that omits the content-padding term: a tunnel connects and then stalls |
-| [KI-07](#ki-07) | low | open (docs) | A shared resolver needs its `:53` pass **above** the per-peer block |
+| [KI-07](#ki-07) | low | fixed (docs) | A shared resolver needs its `:53` pass **above** the per-peer block |
 | [KI-08](#ki-08) | low | documented | A client file carrying `Version` is refused by the client |
 | [KI-09](#ki-09) | low | fixed | The v0.3.0 release notes understated what ships |
 | [KI-10](#ki-10) | low | documented | A green host suite is not target-OS validation |
@@ -59,9 +66,9 @@ systems or from one test VPS.
 | [KI-12](#ki-12) | medium | fixed (#10) | The citation gate failed on identifiers from the preparation repository |
 | [KI-13](#ki-13) | medium | repaired | The installer rejected a stock `/usr/src` as group-writable, blocking the manual-source first install |
 | [KI-14](#ki-14) | medium | repaired | `--all` failed inside the `awgctl` build when the checkout was not traversable by `_awgbuild` |
-| [KI-15](#ki-15) | medium | open | `awgctl up` refuses the versionless 3.1 configs the generator writes |
+| [KI-15](#ki-15) | medium | fixed | `awgctl up` refuses the versionless 3.1 configs the generator writes |
 | [KI-16](#ki-16) | low | fixed (docs) | The verification step documented `grep -c awgkey` = 3; the built binary gives 4 |
-| [KI-17](#ki-17) | low | open | The generator emits a duplicated `DNS` value for a single `--dns` |
+| [KI-17](#ki-17) | low | documented (intentional) | The generator emits a duplicated `DNS` value for a single `--dns` |
 | [KI-18](#ki-18) | low | documented | `--check` is "read-only" for the system but still takes the install lock and allocates a generation |
 | [KI-19](#ki-19) | low | documented | `--rollback` leaves `awg-quick` and configs in place |
 | [KI-20](#ki-20) | low | fixed | Four tracked `.tmp.<pid>` files shipped since v0.2.1-rc1 |
@@ -156,26 +163,26 @@ many configs) is still **not run**.
 ### KI-05
 
 **`install.sh --rollback` prints two wrong messages.**
-**Severity:** low · **Status:** open (`v0.4.0`); item 1 repaired
+**Severity:** low · **Status:** fixed
 
-Behaviour is correct in both cases; only the output is wrong.
+Behaviour is correct in both cases; only the output was wrong.
 
-1. ~~The relink warning interpolates an empty value:
-   `WARNING: generation 1 recorded relink objects but  is missing —`.~~
-   **Repaired in the candidate:** an empty `relink_backup_path` now prints
+1. **Fixed:** an empty `relink_backup_path` now prints
    `WARNING: generation <n> recorded relink objects but the manifest names no
    relink_backup_path —`, and a recorded-but-absent path is named instead of
-   skipped (`tools/tests/test_installer_r9_findings.py`,
-   `RollbackRelinkWarning`). The action — removing the now-mismatched relink
-   objects — is unchanged. Still open in `v0.4.0`.
-2. After a successful rollback to the stock kernel the script still prints
-   `REBOOT REQUIRED to load the AWG kernel` and tells you to verify an `AWG.MP`
-   kernel. After a rollback you should verify the **stock** kernel. **Open.**
+   skipped (`RollbackRelinkWarning`). The action — removing the now-mismatched
+   relink objects — is unchanged. Still open in `v0.4.0`.
+2. **Fixed:** the final banner now describes what was restored: a rollback to
+   the stock baseline (generation 1) prints `AmneziaWG rollback complete` and
+   `REBOOT REQUIRED to load the stock GENERIC.MP kernel` with `uname -v`;
+   a rollback to a prior AWG generation prints `Rolled back to AWG kernel
+   generation N` and verifies `AWG.MP`. Covered by
+   `tests/install/installer_ki05_banner_test.go`; the stock case was also run
+   on the 2026-12-22 lab VM (`--rollback` printed the stock banner and the
+   reboot reported `GENERIC.MP#84`).
 
-*Workaround:* after a rollback, check `uname -v` — it should report
-`GENERIC.MP`, not `AWG.MP`. The candidate acceptance saw exactly this banner on a
-correct rollback.
-*What would close it:* fix the remaining banner (item 2).
+*What would close it:* closed; verify the running kernel with `uname -v` after
+the reboot.
 
 ## Documentation gaps that bite real users
 
@@ -215,7 +222,7 @@ derived rule; `1380` is named only as the legacy 1420-MTU assumption.
 ### KI-07
 
 **A shared resolver needs its `:53` pass rule evaluated before the per-peer block.**
-**Severity:** low · **Status:** open (documentation)
+**Severity:** low · **Status:** fixed (docs)
 
 If the host blocks the tunnel's private ranges with a `quick` rule and the
 resolver is reachable on one shared address, the resolver's `:53` pass must be
@@ -223,12 +230,8 @@ evaluated **before** that block: under `quick`, the ordering decides. Observed o
 a real host — the block matched first and dropped every DNS query while the
 handshake completed and pings answered. That looks exactly like "the VPN connects
 but nothing loads". The generated packet-filter snippet orders the resolver pass
-first; the deployment walkthrough's fragment still carries no resolver rule.
-
-*Workaround:* put the resolver `pass` rules directly after the `scrub` lines and
-above every per-interface `block quick`.
-*What would close it:* add the resolver pass and the ordering note to the
-deployment walkthrough's fragment.
+first. The deployment walkthrough's fragment now carries the resolver pass and
+the ordering note (`docs/DEPLOY-vps.md` §5).
 
 ### KI-08
 
@@ -384,21 +387,16 @@ stage the run announces.
 ### KI-15
 
 **`awgctl up` refuses the versionless 3.1 configs the generator writes.**
-**Severity:** medium · **Status:** open
+**Severity:** medium · **Status:** fixed
 
 `tools/awg-config-gen` deliberately never writes `Version` so that third-party
-clients accept the client half (KI-08). `awgctl` defaults to
-`AWG_VERSION_LEGACY` when the key is absent and then aborts on the 3.1 fields:
+clients accept the client half (KI-08). `awgctl` defaulted to
+`AWG_VERSION_LEGACY` when the key was absent and aborted on the 3.1 fields:
 `awgctl: Version = legacy, but AmneziaWG 3.1 parameters are set`, rc 2.
-`awg-quick` handles the identical file and applies `awgversion 3.1` plus the
-parameters. On the acceptance both ends were brought up with `awg-quick`;
-`awgctl` was used for its read-only status surface only.
-
-*Workaround:* bring generated configs up with `awg-quick`. Add `Version = 3.1`
-only for a server-side file that will never be handed to a client app — and then
-keep it away from clients (KI-08).
-*What would close it:* infer the version from the presence of 3.1 fields in
-`awgctl`, as `awg-quick` does.
+`awgctl` now infers `3.1` when any 3.1-only field is present and no `Version`
+line exists, sends that version to the kernel, and still refuses an explicit
+`Version = legacy` with 3.1 fields. Covered by `tests/awgctl/cli_contract_test.go`
+and native `awgctl up` verification.
 
 ### KI-16
 
@@ -414,17 +412,16 @@ value named as a data point rather than a target.
 ### KI-17
 
 **The generator emits a duplicated `DNS` value for a single `--dns`.**
-**Severity:** low · **Status:** open
+**Severity:** low · **Status:** documented (intentional)
 
 With one `--dns`, the client file carries `DNS = 10.8.0.1, 10.8.0.1`
 (`tools/awg-config-gen`, the `self.dns * 2` expression when exactly one entry is
-given). Clients accept it and no test covers it. It is cosmetic in practice, but
-it looks like a bug in generated configs and should either be dropped or
-documented as intentional.
-
-*Workaround:* none needed; a duplicated value resolves the same way.
-*What would close it:* emit the list once, or document why it is doubled, and add
-the test.
+given). This is intentional: the AmneziaWG importer's DNS regex captures two
+IPv4 addresses from the line; with one match it silently records no DNS at all.
+The generated resolver list still holds one address, and multiple resolvers are
+emitted comma-separated without duplication. The behaviour is documented in
+`docs/AWG-CONFIG-GEN.md` §"One resolver address" and pinned by
+`internal/configgen/dns_test.go`.
 
 ### KI-18
 
@@ -789,7 +786,7 @@ These are coverage gaps, not failures and not passes. Each one is stated as
 | Full-tunnel NAT path and resolver behaviour on the candidate | **not run** | The acceptance client was narrowed to split tunnel with no `DNS` line; a full-tunnel client with a resolver through the tunnel is open |
 | MTU matrix | **not run** | Two data points exist (1280 stalls under that profile, 1200 works); build the matrix around the KI-06 formula |
 | Roaming, NAT rebinding, rekey timing, loss and reordering | **not run** | A lab matrix covering each dimension at the final pin |
-| Rewritten `awg-quick` beyond one control-plane cycle | **not run** | The one native cycle ran IPv4 with the endpoint outside `AllowedIPs`, so the endpoint host route and its gateway lookup never fired; the IPv6 route argv has never run on a kernel; `down`'s route deletes are warning-only, so "no residue" was shown for the interface and DNS, not the routes; DNS effectiveness was not measured (no query, and `resolvd` may rewrite the file); no rollback path (exit 6/7) ran. Close it with a second cycle: endpoint inside `AllowedIPs`, an IPv6 `Address` with `::/0`, `resolv.conf` compared before/after a resolvd pass, and `route -n show` after `down` |
+| Rewritten `awg-quick` remaining matrix | **not run** | The 2026-12-22 lab VM cycle ran IPv4 with the endpoint inside `AllowedIPs`: the endpoint host route, the route monitor's restore after deletion, and the pid file/process cleanup by `down` were exercised. Still open on a kernel: an IPv6 `Address` with `::/0`, `resolv.conf` compared before/after a `resolvd` pass, and the rollback paths (exit 6/7) |
 | The config-path ancestor walk on a real host | **not run** | The walk is covered by unit and exec tests (`AncestorWalk`, `AncestorWalkExec`); the native run that proved it belonged to the retired bash tool (`docs/SECURITY-AUDIT.md` AWG-013), not to this one. Close it by running `up` against a root-owned 0600 config under a group-writable directory as root: expect exit 2 and nothing created |
 | The legacy `wg-quick:` marker on a live interface | **not run** | Unit and exec tests cover `show`/`down` against a legacy-marked interface, and `up`'s refusal; no native interface carried the retired tool's marker during the 2026-12-08 cycle, which ran after the swap. Close it by creating `awg3` with `description "wg-quick: <name>"` and running `show` and `down` |
 | `make check` on OpenBSD | **not run** | Stage `python3` offline on a native guest and run the suite |
@@ -797,15 +794,14 @@ These are coverage gaps, not failures and not passes. Each one is stated as
 | Native `--rollback` round trip on a real host from a shipped archive | **not run** | Rollback itself has been exercised on the local candidate (two disposable guests — see KI-19, where `awg-quick` survived a rollback to `GENERIC.MP#84`), but never on a real host from a shipped archive. In the 2026-12-08 cycle the rollback pair was present and unused throughout: the cycle ran `--uninstall`, not `--rollback`, and that leg returned 0. Close it by running install → `--rollback` → boot into the previous AWG generation with a fresh SSH session on a real host |
 | Native install on a custom disk layout with no default `/usr/src` mount or directory | **not run** | KI-21 was verified through signed fetch and build entry with a missing redirected parent; the stock installation separately verified the existing, empty `/usr/src` mount |
 | Native `awgctl` pledge and unveil behaviour | **not run** | Run `awgctl` under its real pledge set on the installed kernel and record the refusals |
-| `awgctl up` (the write path) | **not run** | Only `show`/`show -j` were exercised; `up` is additionally blocked on 3.1 configs by KI-15 |
-| Native install → rollback on the published tag | **not run** | Same gap as the row above, stated for the published tag: no tagged artifact has had its rollback leg exercised on a real host |
+| Native install → rollback on the published tag | **not run** | No tagged artifact has had its rollback leg exercised on a real host. The 2026-12-22 lab VM cycle ran a fresh full install and `--rollback` to the stock baseline on an unshipped candidate |
 | Post-boot on-disk kernel integrity on the VPS | **not verified** | Needs a privileged console |
 | `pfctl -f` reload of the generated packet filter | **not run** | The generated files are parsed with `pfctl -nf` (rc 0 on the candidate) but never loaded; ordering and NAT behaviour under a live ruleset are open |
 | Hostname endpoint following the first tunnel `Address` family | **not run** | Pair a hostname endpoint with an opposite-family tunnel address and verify the resolved endpoint and traffic |
 | `amneziawg-go` at this pin | **not re-run** | A historical narrow pass is on record in `docs/ENGINEERING-REPORT.md` §11.3; re-run the pinned Go endpoint against the final pin |
-| Go `awg-config-gen`: key order of the manifest on stdout | **documented divergence** | The Go port emits the same JSON values in struct order; the Python oracle emits alphabetically sorted keys. The four generated files are byte-identical under a fixed `--seed` (measured on all five profiles); only stdout key order differs. Close by marshalling through a sorted map, or pin a parity case that compares the JSON semantically |
+| Go `awg-config-gen`: key order of the manifest on stdout | **fixed** | The Go port emitted the same JSON values in struct order while the Python oracle emits alphabetically sorted keys (`ensure_ascii=True`). The Go encoder now round-trips through a generic document, sorts object keys and escapes non-ASCII like Python; pinned by `internal/configgen/manifest_order_test.go`. |
 | Go port: `awg-quick --version` | **documented divergence** | A Go-only subcommand (`awg-quick (go)`); the Python tool refuses it as an unknown subcommand. `tests/parity/cases/10-quick-version.sh` asserts the difference instead of normalising it. It is no longer what the installer verifies — see the next row |
-| Go port: `awg-setup` has no `--version` | **open, installer works around it** | Measured on the OpenBSD lab host 2026-12-10: `awg-setup --version` exits 2 (`unexpected argument`), while `awg-quick` and `awg-config-gen` accept it and exit 0. `install.sh` therefore verifies every artefact with `--help`, which all three accept and exit 0 on without a TTY or any host change (`verify_go_tools`). Close by giving `awg-setup` a `--version` for symmetry with the other two — a Go change, deliberately not made here |
+| Go port: `awg-setup` `--version` | **fixed** | `awg-setup --version` now prints `awg-setup -- first-device wizard for AmneziaWG on OpenBSD (IPv4 split). (go)` and exits 0, matching the other two Go tools; covered by `cmd/awg-setup/main_test.go`. `install.sh` still verifies all tools with `--help`, which remains valid. |
 
 ## Go port: the `internal/quick` planning layer (S1a)
 
@@ -845,13 +841,13 @@ card or forced by the facade's surface.
 | # | Where | Observation | Standing |
 |---|---|---|---|
 | E-01 | `cmd/awg-quick` `--version` | The Go `awg-quick` accepts `--version` and prints `awg-quick -- independent AmneziaWG tunnel configurator. (go)` with exit 0. The Python file has no such flag and refuses it as an unknown subcommand (exit 1), which is what parity case `10-quick-version` still documents — the case therefore reports `fail-expect` (the harness's own class for "the reference side did not produce the documented exit"), not `fail-diff`. `docs/GO-PORT.md` §5 allows the ` (go)` banner suffix; the flag itself is the stage card's decided addition and is absent from the usage block, so `-h` stays byte-identical. | **documented**; case 10 is the item to update when the cutover card makes `--version` part of the contract |
-| E-02 | §13 item 8, the route monitor | The plan still carries the `start route monitor <iface>` step and its `stop-monitor` undo descriptor, but the executor does not start one: it takes the oracle's own *failure* path (`warn and continue`) with a message naming this row. The oracle forks a detached grandchild (`os.fork`/`os.setsid`), records its pid in `/var/run/awg-quick-monitor.<iface>.pid` and `SIGTERM`s it from `down`; `internal/awgsys` has no call that can start and later signal such a child, and widening it is another card's file. Consequence: after a routing-table change the endpoint-direct host route is not re-installed automatically; the tunnel keeps working until the default route moves. `down` warns and leaves a pid file a Python run left behind rather than deleting the only handle on a live process. | **open**; needs a facade method (`StartMonitor`/`StopMonitor` or a spawn-detached pair) in a follow-up card |
+| E-02 | §13 item 8, the route monitor | The Go port now starts the same detached monitor as the oracle: `up` re-executes the same binary in a hidden mode, writes `/var/run/awg-quick-monitor.<iface>.pid`, and the child reads `route -n monitor`. Both the oracle and the port now match a whole monitor record (the `RTM_*` header and the later sockaddrs line that names `default` or the endpoint), not a single line: OpenBSD prints those on separate lines. The monitor re-installs the step-10 endpoint host route on a default/endpoint route change, exits when the interface disappears, and removes its pid file. `down` stops it through `ps` + `SIGTERM`. Failure to start remains warn-and-continue. | **fixed**; covered by `internal/quick/exec_test.go` (`TestRunRouteMonitorMatchesMultilineRecord`) and native VM execution (host route restored after deletion) |
 | E-03 | every `Exec`, `internal/quick/run.go` | Each command the tool itself runs gets a 30-second deadline (`DefaultTimeout`); the oracle waits on `communicate()` with no bound and can hang on a wedged `ifconfig`. A timeout is reported as `127` with `<argv0>: timed out after 30s`, in the same shape the oracle uses for a command it could not start. Config hooks are exempt and keep the oracle's unbounded wait: they are operator code, and a hook that waits on a network the tunnel has not brought up yet must not be killed. | **documented**, accepted (a port that can hang forever is not an improvement) |
-| E-04 | §7 DNS backup, `dnsBackup` | The oracle copies the resolver file with `O_EXCL` so the backup can never be replaced; `internal/awgsys.WriteFile` has no exclusive-create mode, so the port pre-checks existence (`the §7 preflight` refuses a stale backup before the first mutation, and the backup step refuses again) and then writes. The remaining window is a race between the check and the write, on a path that requires another process to create the same root-owned `/etc` file at the same instant; the tool is single-run and `up` refuses a live tunnel of the same config first. | **open, low**; closes with an `O_EXCL`-capable write on the facade |
+| E-04 | §7 DNS backup, `dnsBackup` | The Go port now writes the resolver backup through `CreateExclusive` (`O_CREATE|O_EXCL`) on the `awgsys.System`/`Recording` facade, so an existing backup can never be overwritten, even if another process creates it between the §7 preflight and the backup step. The preflight remains as a friendlier early refusal. | **fixed**; covered by `internal/quick/exec_test.go` (`TestDnsBackupUsesCreateExclusive`) |
 | E-05 | §4.1 the private copy, `LoadConfig` | The spec asks for the config to be copied to a `0600` file in a private directory before it is parsed, and the oracle does exactly that (and removes it on every exit path). The port reads the file once into memory and parses that copy: the property the paragraph exists for — the operator's file is never re-opened after acquisition, and nothing in the source tree or `/tmp` is created — holds by construction, and there is no temp file to leak on a signal. | **documented**, deliberate |
 | E-06 | §5 endpoint resolution, `Prober.Candidates` | A failed lookup reports the Go resolver's reason. The oracle prints getaddrinfo's `strerror`, which differs between glibc and OpenBSD and which the Go resolver never produces. The two shapes that matter are mapped to the strings getaddrinfo would have printed (`Name or service not known` for "not found", `Temporary failure in name resolution` for a timeout); anything else is reported as Go said it. The refusal's shape — `<file>: <endpoint>: cannot resolve endpoint <host>: <reason>`, exit 4 — is identical. | **documented**, accepted |
-| E-07 | the doas re-exec, `MaybeReexec` | Re-executing through `doas(1)` needs the process image replaced, and `internal/awgsys` deliberately has no such call: `syscall.Exec` in `internal/quick/run.go` is the one OS call outside the facade. Everything else the execution half does — `exec`, `stat`, `lstat`, read, write, remove — goes through `awgsys.System`. The argv it execs is the oracle's: `[doas, <this binary>, up\|down, <config>]`, and `AWG_QUICK_NO_REEXEC=1` skips it. | **documented**; a `System.Replace` method would move it behind the facade |
-| E-08 | `stop_monitor` on `down` | See E-02: the port has no monitor to stop. A pid file left by a Python run of the same interface is reported, not removed, because removing it would lose the only handle on a live process. | **documented**, follows from E-02 |
+| E-07 | the doas re-exec, `MaybeReexec` | Re-executing through `doas(1)` needs the process image replaced, and `internal/awgsys` deliberately has no such call: `syscall.Exec` in `internal/quick/run.go` is the one process-image OS call outside the facade. The route-monitor launch uses the new facade (`StartDetached`, `Terminate`, `OpenStream`); `os.Executable` supplies its path. The argv it execs is the oracle's: `[doas, <this binary>, up\|down, <config>]`, and `AWG_QUICK_NO_REEXEC=1` skips it. | **documented**; a `System.Replace` method would move it behind the facade |
+| E-08 | `stop_monitor` on `down` | Fixed with E-02: `down` reads the pid file, checks the command line with `ps`, sends `SIGTERM` and removes the pid file; a stale pid file whose pid names another process is removed without a signal. | **fixed** |
 | E-09 | the 4096-byte physical-line gate | The bash `awg-quick` refused a config whose *physical* line exceeded 4096 bytes (`[[ ${#line} -le 4096 ]]`) — a guard against reading a huge file line by line, never a rule in `AWG-QUICK-SPEC.md`. The Python oracle dropped it when bash left at v0.5.0, and neither it nor the port has it, so no behaviour differs *between the two implementations*; the guard simply stopped existing two cuts ago. What the port does bound is the value: a typed field over 4096 bytes is refused and named. Porting `tools/tests/fuzz_config_harness.py` surfaced this — its boundary rows (4095/4096/4097) asserted a rule with no live implementation — and the rows were replaced by the completeness case (one 1 MB `Address` line must still split into every entry). | **documented**; a spec change, not a defect, if the limit is wanted back |
 
 ## How to report

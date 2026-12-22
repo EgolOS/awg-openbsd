@@ -35,12 +35,21 @@ What the driver does **not** protect against:
 - **Traffic analysis.** Obfuscation changes the wire format, not the timing
   or volume of traffic.
 
-## Current release blockers
+## Current status and scope
 
 AWG-014 (privileged builds from writable trees) and AWG-029 (ifconfig backup and
-paired rollback) remain unresolved. New local fixes and executed evidence are in
-`docs/ENGINEERING-REPORT.md`; no production deployment/release is authorized by
-passing a host check. GitHub CI uses hosted checks only, not a privileged runner.
+paired rollback) are fixed in the current tree: the installer compiles through
+an unprivileged builder account, `tree_trust` refuses a source tree a third
+party can write, root only verifies and installs, and `--rollback` restores
+`/bsd` and `/sbin/ifconfig` as a verified pair (a kernel-only restore requires
+the explicitly unsafe `--rollback-kernel-only`). The register and its evidence
+status are in [`docs/SECURITY-AUDIT.md`](docs/SECURITY-AUDIT.md).
+
+Passing a host check is not production approval: a real host still needs
+independent console access, a verified recovery pair and the rehearsals listed
+in [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md) and
+[`docs/RUNBOOK-sysupgrade.md`](docs/RUNBOOK-sysupgrade.md). GitHub CI uses
+hosted checks only, not a privileged runner.
 
 ## Known limitations
 

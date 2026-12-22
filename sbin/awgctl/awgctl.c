@@ -268,6 +268,11 @@ struct peer_cfg {
 	char		**pc_aips;
 	int		 pc_n_aips;
 	int		 pc_remove;
+	/* Endpoint resolution happens before unveil(2); serialise_config()
+	 * only copies the already-resolved sockaddr. */
+	struct sockaddr_storage pc_sa;
+	socklen_t	pc_sa_len;
+	int		pc_resolved;
 };
 
 struct cfg {
@@ -318,6 +323,8 @@ struct request {
 	const char	*r_ifname;
 	const char	*r_path;
 	int		 r_fd;
+	struct cfg	 r_cfg;		/* parsed pre-unveil for up/add */
+	int		 r_has_cfg;
 };
 
 struct addr_ent {
@@ -344,7 +351,9 @@ static void	 usage(void) __dead;
 static void	 cfg_free(struct cfg *);
 static void	 parse_config(int, const char *, struct cfg *);
 static void	 validate_config(struct cfg *);
+static void	 resolve_config(struct cfg *);
 static void	 serialise_config(struct awg_data_io *, struct cfg *);
+static void	 parse_add_args(int, char **, struct cfg *, const char **);
 static void	 apply_config(int, const char *, struct cfg *,
 		    struct if_state *);
 static void	 state_snapshot(int, const char *, struct if_state *);
@@ -1098,7 +1107,6 @@ range_overlap(struct awg_range a, struct awg_range b)
 static void
 validate_config(struct cfg *c)
 {
-	int version = c->c_has_version ? c->c_version : AWG_VERSION_LEGACY;
 	int has31 = c->c_has_s3 || c->c_has_s4 || c->c_has_hpk ||
 	    c->c_has_cpa || c->c_has_trailers || c->c_has_cookies ||
 	    c->c_has_rekey_after || c->c_has_rekey_timeout ||
@@ -1109,9 +1117,17 @@ validate_config(struct cfg *c)
 	long s1, s2, s3, s4, jc, jmin, jmax;
 	struct awg_range h[4], rj, ka, rt;
 
-	if (version == AWG_VERSION_LEGACY && has31)
+	/* KI-15: a missing Version line infers 3.1 from any 3.1-only key,
+	 * matching awg-quick; an explicit Version = legacy stays a refusal.
+	 * Send the inferred version so the kernel does not apply the
+	 * interface's legacy default to 3.1 parameters. */
+	if (!c->c_has_version && has31) {
+		c->c_version = AWG_VERSION_3_1;
+		c->c_has_version = 1;
+	} else if (c->c_version == AWG_VERSION_LEGACY && has31) {
 		errx(EX_CONFIG,
 		    "Version = legacy, but AmneziaWG 3.1 parameters are set");
+	}
 
 	if (c->c_has_jc) {
 		jc = c->c_jc;
@@ -1134,21 +1150,30 @@ validate_config(struct cfg *c)
 					    "H%d and H%d ranges overlap",
 					    i + 1, j + 1);
 	}
-	/* Kernel merges timing with the stored defaults; mirror them. */
+	/* Kernel merges timing with the stored defaults; mirror them,
+	 * including the zero-range sentinel (0-0 means the default). */
 	rj = c->c_has_reject_after ? c->c_reject_after
-	    : (struct awg_range){ DEF_REJECT_AFTER_TIME,
-		DEF_REJECT_AFTER_TIME };
+	    : (struct awg_range){ 0, 0 };
 	ka = c->c_has_keepalive_timeout ? c->c_keepalive_timeout
-	    : (struct awg_range){ DEF_KEEPALIVE_TIMEOUT,
-		DEF_KEEPALIVE_TIMEOUT };
+	    : (struct awg_range){ 0, 0 };
 	rt = c->c_has_rekey_timeout ? c->c_rekey_timeout
-	    : (struct awg_range){ DEF_REKEY_TIMEOUT, DEF_REKEY_TIMEOUT };
-	if (rj.r_lo != 0 &&
-	    rj.r_lo <= ka.r_lo + rt.r_lo)
-		errx(EX_CONFIG,
-		    "RejectAfterTime %u-%u, KeepaliveTimeout %u, "
-		    "RekeyTimeout %u: reject must exceed keepalive + rekey",
-		    rj.r_lo, rj.r_hi, ka.r_lo, rt.r_lo);
+	    : (struct awg_range){ 0, 0 };
+	{
+		uint32_t rj_lo = (rj.r_lo == 0 && rj.r_hi == 0) ?
+		    DEF_REJECT_AFTER_TIME : rj.r_lo;
+		uint32_t rj_hi = (rj.r_lo == 0 && rj.r_hi == 0) ?
+		    DEF_REJECT_AFTER_TIME : rj.r_hi;
+		uint32_t ka_lo = (ka.r_lo == 0 && ka.r_hi == 0) ?
+		    DEF_KEEPALIVE_TIMEOUT : ka.r_lo;
+		uint32_t rt_lo = (rt.r_lo == 0 && rt.r_hi == 0) ?
+		    DEF_REKEY_TIMEOUT : rt.r_lo;
+
+		if (rj_lo <= ka_lo + rt_lo)
+			errx(EX_CONFIG,
+			    "RejectAfterTime %u-%u, KeepaliveTimeout %u, "
+			    "RekeyTimeout %u: reject must exceed keepalive + rekey",
+			    rj_lo, rj_hi, ka_lo, rt_lo);
+	}
 	s1 = c->c_has_s12 ? c->c_s1 : 0;
 	s2 = c->c_has_s12 ? c->c_s2 : 0;
 	s3 = c->c_has_s3 ? c->c_s3 : 0;
@@ -1230,12 +1255,61 @@ cfg_free(struct cfg *c)
 }
 
 /*
+ * Resolve one endpoint string (host:port or [v6]:port) with getaddrinfo(3).
+ * This runs before unveil(NULL,NULL) pins the filesystem: the resolver reads
+ * /etc/resolv.conf, /etc/hosts and /etc/services and opens DNS sockets, none
+ * of which are available under the awgctl sandbox.
+ */
+static void
+resolve_peer_endpoint(struct peer_cfg *pc)
+{
+	struct addrinfo *ai = NULL;
+	char *host, *service, *br;
+	int error;
+
+	if (pc->pc_resolved)
+		return;
+	if ((host = strdup(pc->pc_endpoint)) == NULL)
+		err(EX_USAGE, "strdup");
+	if ((br = strchr(host, ']')) != NULL && br[1] == ':') {
+		*br = '\0';
+		service = br + 2;
+		if (host[0] == '[')
+			memmove(host, host + 1, strlen(host + 1) + 1);
+	} else if ((service = strrchr(host, ':')) != NULL)
+		*service++ = '\0';
+	else
+		errx(EX_CONFIG, "Endpoint: %s, missing port",
+		    pc->pc_endpoint);
+	if ((error = getaddrinfo(host, service, NULL, &ai)) != 0)
+		errx(EX_CONFIG, "Endpoint: %s", gai_strerror(error));
+	memset(&pc->pc_sa, 0, sizeof(pc->pc_sa));
+	memcpy(&pc->pc_sa, ai->ai_addr,
+	    MIN(ai->ai_addrlen, sizeof(pc->pc_sa)));
+	pc->pc_sa_len = ai->ai_addrlen;
+	pc->pc_resolved = 1;
+	freeaddrinfo(ai);
+	free(host);
+}
+
+static void
+resolve_config(struct cfg *c)
+{
+	int i;
+
+	for (i = 0; i < c->c_peers; i++)
+		if (c->c_peer[i]->pc_endpoint != NULL)
+			resolve_peer_endpoint(c->c_peer[i]);
+}
+
+/*
  * Serialise the interface fields and every peer into the kernel buffer
  * layout ifconfig builds with ensureawginterface()/growawgdata().
  * R7/R4-08: this is the parse/resolve/serialise half — base64 keys,
  * PersistentKeepalive ranges, peer endpoints (getaddrinfo) and AllowedIPs
  * (inet_net_pton) all run here, so `up` completes every field before it
- * mutates the interface.
+ * mutates the interface. Endpoints were resolved earlier (resolve_config,
+ * before unveil); the fallback keeps other callers working.
  */
 static void
 serialise_config(struct awg_data_io *d, struct cfg *c)
@@ -1295,11 +1369,11 @@ serialise_config(struct awg_data_io *d, struct cfg *c)
 		ip->i_rtable = c->c_rtable;
 	}
 	/*
-	 * Send the version only when the input specifies one (a config
-	 * file infers 3.1 from any 3.1 key, `set ... Version` names it).
-	 * The kernel keeps the stored version when HAS_VERSION is clear;
-	 * always setting it resets a 3.1 interface to legacy on every
-	 * partial command.
+	 * Send the version when the input specifies one or a config file
+	 * infers 3.1 from any 3.1 key, `set ... Version` names it. A
+	 * versionless legacy config leaves HAS_VERSION clear: the kernel
+	 * keeps the stored version, so a partial command does not reset a
+	 * 3.1 interface to legacy.
 	 */
 	if (c->c_has_version) {
 		ip->i_flags |= AWG_INTERFACE_HAS_VERSION;
@@ -1373,7 +1447,6 @@ serialise_config(struct awg_data_io *d, struct cfg *c)
 	pp = &ip->i_peers[0];
 	for (i = 0; i < c->c_peers; i++) {
 		struct peer_cfg *pc = c->c_peer[i];
-		struct addrinfo *ai = NULL;
 
 		pp->p_flags |= AWG_PEER_HAS_PUBLIC;
 		if (pc->pc_remove)
@@ -1400,33 +1473,12 @@ serialise_config(struct awg_data_io *d, struct cfg *c)
 			pp->p_pka_hi = r.r_hi != r.r_lo ? r.r_hi : 0;
 		}
 		if (pc->pc_endpoint != NULL) {
-			char *host, *service, *br;
-			int error;
-
-			if ((host = strdup(pc->pc_endpoint)) == NULL)
-				err(EX_USAGE, "strdup");
-			if ((br = strchr(host, ']')) != NULL &&
-			    br[1] == ':') {
-				*br = '\0';
-				service = br + 2;
-				if (host[0] == '[')
-					memmove(host, host + 1,
-					    strlen(host + 1));
-			} else if ((service = strrchr(host, ':')) != NULL)
-				*service++ = '\0';
-			else
-				errx(EX_CONFIG, "Endpoint: %s, missing port",
-				    pc->pc_endpoint);
-			if ((error = getaddrinfo(host, service, NULL,
-			    &ai)) != 0)
-				errx(EX_CONFIG, "Endpoint: %s",
-				    gai_strerror(error));
+			if (!pc->pc_resolved)
+				resolve_peer_endpoint(pc);
 			pp->p_flags |= AWG_PEER_HAS_ENDPOINT;
-			memcpy(&pp->p_sa, ai->ai_addr,
-			    MIN(ai->ai_addrlen, sizeof(pp->p_endpoint)));
-			AWG_SA_LEN(pp->p_sa) = ai->ai_addrlen;
-			freeaddrinfo(ai);
-			free(host);
+			memcpy(&pp->p_sa, &pc->pc_sa,
+			    MIN(pc->pc_sa_len, sizeof(pp->p_endpoint)));
+			AWG_SA_LEN(pp->p_sa) = pc->pc_sa_len;
 		}
 		if (pc->pc_n_aips > 0)
 			pp->p_flags |= AWG_PEER_REPLACE_AIPS;
@@ -2711,32 +2763,28 @@ mutate(int s, struct if_state *prev, const char *const *av)
 }
 
 static void
-cmd_up(int s, const struct request *r)
+cmd_up(int s, struct request *r)
 {
 	const char *ifname = r->r_ifname;
-	const char *path = r->r_path;
-	struct cfg c;
+	struct cfg *c = &r->r_cfg;
 	struct awg_data_io d;
 	struct if_state prev;
 	const char *av[6];
 	int i;
 
-	memset(&c, 0, sizeof(c));
-	g_active_cfg = &c;			/* R4-10: wiped on any exit */
-	c.c_replace_peers = 1;	/* the file is the full peer list */
-
-	parse_config(r->r_fd, path, &c);
-	validate_config(&c);
+	if (!r->r_has_cfg)
+		errx(EX_USAGE, "up: config was not parsed");
+	g_active_cfg = c;			/* R4-10: wiped on any exit */
 
 	/* R7/R4-08: the addresses are parsed (family, prefix, bytes) before
 	 * the first mutation, so an invalid second address does not leave a
 	 * half-configured interface behind. */
-	for (i = 0; i < c.c_n_addrs; i++) {
+	for (i = 0; i < c->c_n_addrs; i++) {
 		uint8_t bytes[16];
 		size_t len;
 		int family, bits;
 
-		parse_address(c.c_addrs[i], bytes, &len, &family, &bits);
+		parse_address(c->c_addrs[i], bytes, &len, &family, &bits);
 	}
 
 	/* R7/R4-08: parse, resolve and serialise every field — base64 keys,
@@ -2745,7 +2793,7 @@ cmd_up(int s, const struct request *r)
 	 * bad endpoint or allowed-IP leaves the interface untouched. */
 	memset(&d, 0, sizeof(d));
 	set_awgd_name(&d, ifname);
-	serialise_config(&d, &c);
+	serialise_config(&d, c);
 
 	/* R7/R4-08: capture the pre-up state (existence, MTU, addresses) so
 	 * an operational failure restores it.  The SIOCGAWG probe is the
@@ -2763,20 +2811,20 @@ cmd_up(int s, const struct request *r)
 	/* R4-08: order the mutations cheapest-failure first — MTU and the
 	 * addresses are validated before the peer list is replaced, so a
 	 * rejected MTU leaves the peers (and their count) untouched. */
-	if (c.c_has_mtu) {
+	if (c->c_has_mtu) {
 		av[0] = (char *)IFCONFIG_PATH;
 		av[1] = (char *)ifname;
 		av[2] = (char *)"mtu";
-		av[3] = c.c_mtu;
+		av[3] = c->c_mtu;
 		av[4] = NULL;
 		mutate(s, &prev, av);
 	}
-	for (i = 0; i < c.c_n_addrs; i++)
-		install_address(s, ifname, c.c_addrs[i], &prev);
+	for (i = 0; i < c->c_n_addrs; i++)
+		install_address(s, ifname, c->c_addrs[i], &prev);
 
 	/* R7/R4-08: the single mutation.  On an operational failure the
-		 * state captured above is restored — a fresh interface is destroyed,
-		 * a pre-existing one gets its MTU and addresses back. */
+	 * state captured above is restored — a fresh interface is destroyed,
+	 * a pre-existing one gets its MTU and addresses back. */
 	if (ioctl(s, SIOCSAWG, &d) == -1) {
 		restore_state(s, &prev);
 		secret_free(d.awgd_interface, d.awgd_size);
@@ -2794,7 +2842,7 @@ cmd_up(int s, const struct request *r)
 		mutate(s, &prev, av);
 	}
 	state_free(&prev);
-	cfg_free(&c);
+	cfg_free(c);
 }
 
 static void
@@ -3083,20 +3131,18 @@ cmd_set(int s, int argc, char **argv)
 /* add name peer pubkey [endpoint ADDR:PORT] [allowed-ips LIST]
  *    [psk KEY] [keepalive N] */
 static void
-cmd_add(int s, int argc, char **argv)
+parse_add_args(int argc, char **argv, struct cfg *c, const char **ifnamep)
 {
-	struct cfg c;
 	struct peer_cfg *p;
 	int i;
 
-	memset(&c, 0, sizeof(c));
-	g_active_cfg = &c;			/* R4-10: wiped on any exit */
+	g_active_cfg = c;			/* R4-10: wiped on any exit */
 	if (argc < 3)
 		usage();
 	if (strcmp(argv[1], "peer") != 0)
 		usage();
-	check_ifname(argv[0]);
-	p = peer_new(&c);
+	*ifnamep = check_ifname(argv[0]);
+	p = peer_new(c);
 	p->pc_pubkey = strdup(argv[2]);
 	load_key(p->pc_pubkey, "peer");
 	for (i = 3; i < argc; ) {
@@ -3123,8 +3169,16 @@ cmd_add(int s, int argc, char **argv)
 		} else
 			usage();
 	}
-	apply_config(s, argv[0], &c, NULL);
-	cfg_free(&c);
+}
+
+static void
+cmd_add(int s, struct request *r)
+{
+	if (!r->r_has_cfg)
+		errx(EX_USAGE, "add: peer was not parsed");
+	g_active_cfg = &r->r_cfg;
+	apply_config(s, r->r_ifname, &r->r_cfg, NULL);
+	cfg_free(&r->r_cfg);
 }
 
 /* del name peer pubkey */
@@ -3151,14 +3205,23 @@ cmd_del(int s, int argc, char **argv)
 }
 
 /*
- * The `up` arguments are parsed here, in main, so the config trust
- * walk runs before unveil(2) pins the filesystem: the whole chain from "/"
- * (etc, amnezia, amneziawg) is validated, not only CONF_DIR.
+ * The `up` and `add` arguments are parsed here, in main, so both the config
+ * trust walk and endpoint resolution (getaddrinfo reads /etc/resolv.conf,
+ * /etc/hosts, /etc/services and opens DNS sockets) run before unveil(2)
+ * pins the filesystem: the whole chain from "/" (etc, amnezia, amneziawg)
+ * is validated, not only CONF_DIR.
  */
 static void
 parse_request(int argc, char **argv, struct request *r)
 {
 	memset(r, 0, sizeof(*r));
+	if (strcmp(argv[1], "add") == 0) {
+		parse_add_args(argc - 2, argv + 2, &r->r_cfg,
+		    &r->r_ifname);
+		resolve_config(&r->r_cfg);
+		r->r_has_cfg = 1;
+		return;
+	}
 	if (strcmp(argv[1], "up") != 0)
 		return;
 	if (argc < 3)
@@ -3177,6 +3240,12 @@ parse_request(int argc, char **argv, struct request *r)
 	} else
 		usage();
 	r->r_fd = open_trusted(r->r_path);
+	r->r_cfg.c_replace_peers = 1;	/* the file is the full peer list */
+	g_active_cfg = &r->r_cfg;	/* R4-10: wiped on any exit */
+	parse_config(r->r_fd, r->r_path, &r->r_cfg);
+	validate_config(&r->r_cfg);
+	resolve_config(&r->r_cfg);
+	r->r_has_cfg = 1;
 }
 
 int
@@ -3225,7 +3294,7 @@ main(int argc, char **argv)
 	else if (strcmp(argv[1], "set") == 0)
 		cmd_set(s, argc - 2, argv + 2);
 	else if (strcmp(argv[1], "add") == 0)
-		cmd_add(s, argc - 2, argv + 2);
+		cmd_add(s, &req);
 	else if (strcmp(argv[1], "del") == 0)
 		cmd_del(s, argc - 2, argv + 2);
 	else

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -88,14 +87,21 @@ type Manifest struct {
 	// NAT6 is the operator's global IPv6 address for NAT66. Omitted entirely
 	// when --nat6 was not given, so such a manifest stays byte-identical to the
 	// pre-NAT66 output, and `peer` reads it back to keep the rule in place.
-	NAT6          string            `json:"nat6,omitempty"`
-	Excluded      []string          `json:"excluded"`
-	DNS           []string          `json:"dns"`
-	DNSMode       string            `json:"dns_mode"`
-	DNSSource     string            `json:"dns_source"`
-	AllowedIPs    []string          `json:"allowed_ips"`
-	MTU           MTUInfo           `json:"mtu"`
-	PathMTU       int               `json:"path_mtu"`
+	NAT6       string   `json:"nat6,omitempty"`
+	Excluded   []string `json:"excluded"`
+	DNS        []string `json:"dns"`
+	DNSMode    string   `json:"dns_mode"`
+	DNSSource  string   `json:"dns_source"`
+	AllowedIPs []string `json:"allowed_ips"`
+	MTU        MTUInfo  `json:"mtu"`
+	PathMTU    int      `json:"path_mtu"`
+	// Keepalive records an explicit --keepalive spelling ("" when the profile
+	// default applied) so `peer` keeps the chosen value or range.
+	Keepalive string `json:"keepalive,omitempty"`
+	// BlockDOT records the strict { 53, 853 } choice; omitted on the default
+	// (port 853 open through the tunnel for Android Private DNS) so existing
+	// manifests stay byte-identical.
+	BlockDOT      bool              `json:"block_dot,omitempty"`
 	Server        ManifestServer    `json:"server"`
 	Peers         []ManifestPeer    `json:"peers"`
 	Fields        map[string]string `json:"fields"`
@@ -133,8 +139,87 @@ type FieldCoverage struct {
 	MissingRequired []string `json:"missing_required"`
 }
 
+// encodeJSONSorted writes v with object keys sorted recursively, matching
+// Python's json.dumps(..., indent=2, sort_keys=True) + "\n". encoding/json
+// sorts map keys but emits struct fields in declaration order, so the value is
+// round-tripped through a decoded document (numbers kept as json.Number) and
+// re-encoded as maps. This is what closes the Go/Python manifest key-order
+// divergence without changing any manifest value. HTML escaping is off, as in
+// the oracle.
+func encodeJSONSorted(v any) ([]byte, error) {
+	var raw bytes.Buffer
+	first := json.NewEncoder(&raw)
+	first.SetEscapeHTML(false)
+	if err := first.Encode(v); err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(&raw)
+	dec.UseNumber()
+	var generic any
+	if err := dec.Decode(&generic); err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(generic); err != nil {
+		return nil, err
+	}
+	return escapeNonASCII(out.Bytes()), nil
+}
+
+// escapeNonASCII reproduces Python's json.dumps(ensure_ascii=True): every
+// non-ASCII code point is written as \uXXXX (surrogate pair above the BMP),
+// lower-case hex. Go emits UTF-8, which differed from the oracle's manifest
+// bytes even when the JSON values matched.
+func escapeNonASCII(data []byte) []byte {
+	ascii := true
+	for _, b := range data {
+		if b >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		return data
+	}
+	var out bytes.Buffer
+	for _, r := range string(data) {
+		if r < 0x80 {
+			out.WriteRune(r)
+			continue
+		}
+		if r <= 0xFFFF {
+			fmt.Fprintf(&out, "\\u%04x", r)
+			continue
+		}
+		r -= 0x10000
+		fmt.Fprintf(&out, "\\u%04x\\u%04x", 0xD800+(r>>10), 0xDC00+(r&0x3FF))
+	}
+	return out.Bytes()
+}
+
 // Generate writes all artifacts and returns the manifest and file contents.
 func Generate(p *Params, keys map[string]any, outdir string, newPeers map[string]bool, replace bool) (Manifest, map[string]string, error) {
+	// Validate every name before creating the output directory or writing a
+	// single byte, so a bad name cannot leave a partially generated directory.
+	if err := validateTunnelName(p.Name); err != nil {
+		return Manifest{}, nil, err
+	}
+	if err := validateInterfaceName(p.Iface); err != nil {
+		return Manifest{}, nil, err
+	}
+	if !hasIPv4Subnet(p.Subnets) {
+		return Manifest{}, nil, refuse("--subnet: an IPv6-only tunnel subnet is not supported; pass an IPv4 --subnet (with --dual-stack and a second IPv6 --subnet for IPv6)")
+	}
+	peers := keys["peers"].([]map[string]any)
+	for _, peer := range peers {
+		if err := validatePeerName(peer["name"].(string)); err != nil {
+			return Manifest{}, nil, err
+		}
+	}
+
 	if err := makeOutputDir(outdir); err != nil {
 		return Manifest{}, nil, err
 	}
@@ -143,7 +228,10 @@ func Generate(p *Params, keys map[string]any, outdir string, newPeers map[string
 	var written []FileRecord
 
 	emit := func(name, text string, mode os.FileMode) error {
-		path := filepath.Join(outdir, name)
+		path, err := safeOutputPath(outdir, name)
+		if err != nil {
+			return err
+		}
 		if err := WritePrivate(path, text, mode, replace); err != nil {
 			return err
 		}
@@ -164,7 +252,6 @@ func Generate(p *Params, keys map[string]any, outdir string, newPeers map[string
 	}
 	keys["server_conf_path"] = fmt.Sprintf("/etc/amnezia/amneziawg/%s.conf", p.Iface)
 
-	peers := keys["peers"].([]map[string]any)
 	for _, peer := range peers {
 		peerName := peer["name"].(string)
 		if newPeers != nil && !newPeers[peerName] {
@@ -226,6 +313,8 @@ func Generate(p *Params, keys map[string]any, outdir string, newPeers map[string
 		AllowedIPs:  p.AllowedIPs,
 		MTU:         p.MTU,
 		PathMTU:     p.PathMTU,
+		Keepalive:   p.KeepaliveRaw,
+		BlockDOT:    p.BlockDOT,
 		Server: ManifestServer{
 			PublicKey:    serverPublic,
 			Address:      serverAddress,
@@ -258,15 +347,16 @@ func Generate(p *Params, keys map[string]any, outdir string, newPeers map[string
 	}
 
 	// Write manifest file
-	var manifestBody bytes.Buffer
-	enc := json.NewEncoder(&manifestBody)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(manifest); err != nil {
+	manifestBody, err := encodeJSONSorted(manifest)
+	if err != nil {
 		return Manifest{}, nil, err
 	}
-	manifestPath := filepath.Join(outdir, fmt.Sprintf("%s.manifest.json", p.Name))
-	if err := WritePrivate(manifestPath, manifestBody.String(), 0o600, replace); err != nil {
+	manifestName := fmt.Sprintf("%s.manifest.json", p.Name)
+	manifestPath, err := safeOutputPath(outdir, manifestName)
+	if err != nil {
+		return Manifest{}, nil, err
+	}
+	if err := WritePrivate(manifestPath, string(manifestBody), 0o600, replace); err != nil {
 		return Manifest{}, nil, err
 	}
 

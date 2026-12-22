@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	usageText = `usage: awg-setup [--endpoint IPv4] [--device IFACE] [--name DEVICE]
+	versionBanner = "awg-setup -- first-device wizard for AmneziaWG on OpenBSD (IPv4 split). (go)"
+	usageText     = `usage: awg-setup [--endpoint IPv4] [--device IFACE] [--name DEVICE]
                  [--status] [--help]
 
 First-device wizard for AmneziaWG on OpenBSD (IPv4 split), run as root.  With
@@ -69,26 +70,31 @@ exit codes: 0 plan shown and first-device state created, 1 cancelled,
             11 another invocation holds the state lock,
             12 corrupt or hand-edited managed state,
             13 unsafe managed state directory (owner, mode or symlink),
-            14 --status found no managed state
+            14 --status found no managed state,
+            15 published, but the state root could not be flushed to disk:
+               the new state is live and the previous copy is kept,
+            16 --status found an interrupted publish needing recovery
 `
 )
 
 const (
-	exitOK              = 0
-	exitCancelled       = 1
-	exitUsage           = 2
-	exitNotInstalled    = 3
-	exitRebootRequired  = 4
-	exitInconsistent    = 5
-	exitUnsupported     = 6
-	exitExistingState   = 7
-	exitGenFailed       = 8
-	exitDupName         = 9
-	exitSubnetExhausted = 10
-	exitStateLocked     = 11
-	exitCorruptState    = 12
-	exitUnsafeStateDir  = 13
-	exitNoManagedState  = 14
+	exitOK                 = 0
+	exitCancelled          = 1
+	exitUsage              = 2
+	exitNotInstalled       = 3
+	exitRebootRequired     = 4
+	exitInconsistent       = 5
+	exitUnsupported        = 6
+	exitExistingState      = 7
+	exitGenFailed          = 8
+	exitDupName            = 9
+	exitSubnetExhausted    = 10
+	exitStateLocked        = 11
+	exitCorruptState       = 12
+	exitUnsafeStateDir     = 13
+	exitNoManagedState     = 14
+	exitNotDurable         = 15
+	exitInterruptedPublish = 16
 )
 
 type parsedArgs struct {
@@ -109,6 +115,12 @@ func main() {
 // - unknown flag: print error to stderr + usage, exit 2
 // - non-flag args: print error to stderr + usage, exit 2
 func run(argv []string) int {
+	// --version: strictly additive, not in usage, prints to stdout, exit 0.
+	if len(argv) == 1 && argv[0] == "--version" {
+		fmt.Println(versionBanner)
+		return exitOK
+	}
+
 	// -h / --help anywhere -> print usage to stdout, exit 0
 	for _, arg := range argv {
 		if arg == "-h" || arg == "--help" {
@@ -252,6 +264,36 @@ func runStatus(probes setup.ProbeAdapter) int {
 	ctx := context.Background()
 	stateDir := setup.StateRoot + "/" + setup.StateDirName
 
+	// Read paths take the shared state lock so a publish is never observed
+	// between its two renames.  No state root means no managed state and no
+	// lock to take (--status must remain read-only and create nothing).
+	if info, err := probes.Stat(setup.StateRoot); err == nil && info != nil {
+		lock, err := setup.AcquireStateLockShared(setup.StateRoot)
+		if err != nil {
+			fmt.Fprintf(os.Stdout, "awg-setup: %s\n", err)
+			var locked *setup.LockedError
+			if errors.As(err, &locked) {
+				return exitStateLocked
+			}
+			return exitGenFailed
+		}
+		defer lock.Release()
+	}
+
+	// A `.previous.` tree is the fingerprint of an interrupted publish: either
+	// the old tree was parked and the new one never landed, or the new tree is
+	// live and the old one was never removed.  Report that state by name
+	// instead of a bare corrupt/unsafe verdict.
+	if previous := interruptedPublishLeftovers(probes, setup.StateRoot); len(previous) > 0 {
+		names := strings.Join(previous, ", ")
+		if info, err := probes.Stat(stateDir); err == nil && info != nil && info.IsDir() {
+			fmt.Fprintf(os.Stdout, "awg-setup: an interrupted publish left the previous state tree %s behind; the live state at %s is intact but the publish did not finish cleaning up.  Run awg-setup to add a device and remove the leftover; nothing was applied.\n", names, stateDir)
+		} else {
+			fmt.Fprintf(os.Stdout, "awg-setup: an interrupted publish left the previous state tree %s; the live state directory %s is missing.  Run awg-setup to add a device and restore it; nothing was read.\n", names, stateDir)
+		}
+		return exitInterruptedPublish
+	}
+
 	// Check if managed state exists (pass StateRoot, managedStatePresent appends StateDirName)
 	if !managedStatePresent(probes, setup.StateRoot) {
 		fmt.Fprintf(os.Stdout, "awg-setup: no managed state at %s; nothing to report.  Run awg-setup with an endpoint and an egress device to create the first device.\n", stateDir)
@@ -316,6 +358,23 @@ func runStatus(probes setup.ProbeAdapter) int {
 	return exitOK
 }
 
+// interruptedPublishLeftovers lists the `.previous.` trees a publish that
+// stopped between its renames (or before removing the old generation) left
+// in the state root.  An unreadable or absent root has none.
+func interruptedPublishLeftovers(probes setup.ProbeAdapter, root string) []string {
+	entries, err := probes.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), setup.PreviousPrefix) {
+			names = append(names, entry.Name())
+		}
+	}
+	return names
+}
+
 // managedStatePresent returns true when this wizard has published state under root.
 func managedStatePresent(probes setup.ProbeAdapter, root string) bool {
 	stateDir := root + "/" + setup.StateDirName
@@ -360,6 +419,17 @@ func checkPrivateStateDir(probes setup.ProbeAdapter, path, what string) error {
 // readManagedState loads and verifies the state record and the generator manifest.
 func readManagedState(probes setup.ProbeAdapter, stateDir string) (*managedState, error) {
 	recordPath := stateDir + "/" + setup.StateRecordPath
+	// state.json gets the same regular-file and 0600 checks as every other
+	// state file.  An absent or unreadable record falls through to ReadFile so
+	// its "cannot read the state record" message is preserved.
+	if info, statErr := probes.Stat(recordPath); statErr == nil && info != nil {
+		if !info.Mode().IsRegular() {
+			return nil, &setup.CorruptError{Message: fmt.Sprintf("%s is not a regular file", setup.StateRecordPath)}
+		}
+		if info.Mode().Perm() != 0o600 {
+			return nil, &setup.UnsafeError{Message: fmt.Sprintf("state file %s is not private (mode %04o); refusing to use it.  Nothing was applied.", setup.StateRecordPath, info.Mode().Perm())}
+		}
+	}
 	data, err := probes.ReadFile(recordPath)
 	if err != nil {
 		return nil, &setup.CorruptError{Message: fmt.Sprintf("cannot read the state record %s (%v)", recordPath, err)}

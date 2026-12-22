@@ -32,6 +32,14 @@ const DefaultTimeout = 30 * time.Second
 // with an empty stderr, so the text is rebuilt here, in the oracle's shape. A
 // timeout becomes the same 127 with a reason — the oracle has no such path.
 func run(sys Sys, argv []string, stdin []byte, env []string, timeout time.Duration) (int, string, string) {
+	code, stdout, stderr, _ := runWithErr(sys, argv, stdin, env, timeout)
+	return code, stdout, stderr
+}
+
+// runWithErr is run() with the underlying exec error kept, so a caller that
+// needs to tell a timed-out probe from an interface that is simply absent
+// (the host probes of spec §9) does not have to parse stderr.
+func runWithErr(sys Sys, argv []string, stdin []byte, env []string, timeout time.Duration) (int, string, string, error) {
 	ctx := context.Background()
 	cancel := func() {}
 	if timeout > 0 {
@@ -46,15 +54,17 @@ func run(sys Sys, argv []string, stdin []byte, env []string, timeout time.Durati
 		Timeout: timeout,
 	})
 	if err != nil {
-		if errors.Is(err, awgsys.ErrTimeout) {
-			return 127, stdout, fmt.Sprintf("%s: timed out after %s", argv[0], timeout)
+		if errors.Is(err, awgsys.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
+			return 127, stdout,
+				fmt.Sprintf("%s: timed out after %s", argv[0], timeout),
+				awgsys.ErrTimeout
 		}
 		if strings.TrimSpace(stderr) == "" {
 			stderr = fmt.Sprintf("%s: %s", argv[0], strerror(err))
 		}
-		return 127, stdout, stderr
+		return 127, stdout, stderr, err
 	}
-	return code, stdout, stderr
+	return code, stdout, stderr, nil
 }
 
 // stepFailure is _StepFailed: one plan step could not be carried out, so the
@@ -80,6 +90,10 @@ type Runner struct {
 	Err io.Writer
 	// Timeout bounds one tool command; zero means DefaultTimeout.
 	Timeout time.Duration
+	// Resolver is §5's name resolver; nil means net.DefaultResolver. Down
+	// resolves hostname endpoints again, best effort, to name the host route
+	// it has to delete.
+	Resolver Resolver
 }
 
 func (r *Runner) logf(format string, args ...any) {
@@ -244,18 +258,20 @@ func substituteGateway(step *Step, gateways map[string]string) ([]string, error)
 }
 
 // dnsBackup is _dns_backup(): copy the resolver file to its per-interface
-// backup, never over an existing one.
+// backup. The copy is created with O_EXCL, so the backup can never replace an
+// existing one even if another process creates it between the §7 preflight
+// and this step.
 func (r *Runner) dnsBackup(step *Step) error {
 	source, _ := step.PayloadString(PayloadSource)
 	backup, _ := step.PayloadString(PayloadBackup)
-	if exists(r.Sys, backup) {
-		return fail("%s exists; refusing to overwrite it", backup)
-	}
 	data, err := r.Sys.ReadFile(source)
 	if err != nil {
 		return fail("cannot copy %s to %s: %s", source, backup, strerror(err))
 	}
-	if err := r.Sys.WriteFile(backup, data, 0o644); err != nil {
+	if err := r.Sys.CreateExclusive(backup, data, 0o644); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fail("%s exists; refusing to overwrite it", backup)
+		}
 		return fail("cannot copy %s to %s: %s", source, backup, strerror(err))
 	}
 	return nil
@@ -331,17 +347,31 @@ func (r *Runner) mtuApply(step *Step) error {
 	return nil
 }
 
-// startMonitor is _start_monitor() without a monitor: the oracle forks a
-// detached child that re-installs the §6 step 10 host route when the table
-// moves. A Go port needs a facade call that can start and later signal such a
-// child, and internal/awgsys has none — so this takes the oracle's own
-// *failure* path (warn, continue) with a message that says what is missing
-// instead of pretending the monitor runs (docs/KNOWN-ISSUES.md).
+// startMonitor is _start_monitor(): launch the detached route monitor through
+// the facade and record its pid in the per-interface pid file. Any failure to
+// start it warns and lets `up` continue, as the oracle does.
 func (r *Runner) startMonitor(step *Step) error {
 	iface, _ := step.PayloadString(PayloadIface)
-	r.logf("awg-quick: warning: the route monitor for %s is not started: the "+
-		"Go port does not implement it yet (docs/KNOWN-ISSUES.md); a changed "+
-		"default route will break the tunnel until it is brought up again", iface)
+	endpoints := step.PayloadStrings(PayloadEndpoints)
+	// The monitor is this same binary in a hidden child mode. Any failure to
+	// start it takes the oracle's tolerated path: warn and let `up` finish.
+	executable, err := os.Executable()
+	if err == nil {
+		argv := append([]string{executable, MonitorCommand, iface}, endpoints...)
+		var pid int
+		pid, err = r.Sys.StartDetached(argv)
+		if err == nil {
+			pidfile := fmt.Sprintf(MonitorPIDTemplate, iface)
+			// The oracle's child writes its own pid and ignores an OSError
+			// writing it; the pidfile is the handle `down` later uses, not a
+			// reason to fail the run.
+			_ = r.Sys.WriteFile(pidfile, []byte(strconv.Itoa(pid)+"\n"), 0o644)
+			return nil
+		}
+	}
+	r.logf("awg-quick: warning: cannot start the route monitor for %s: %s; "+
+		"a changed default route will break the tunnel until it is brought up again",
+		iface, strerror(err))
 	return nil
 }
 
@@ -406,25 +436,39 @@ func (r *Runner) undoStep(step *Step, gateways map[string]string) error {
 		}
 		return r.Sys.WriteFile(undo.Target, data, 0o644)
 	case UndoStopMonitor:
-		return r.stopMonitor("")
+		iface, _ := step.PayloadString(PayloadIface)
+		return r.stopMonitor(iface)
 	}
 	return fail("unknown undo action: %s", undo.Action)
 }
 
-// stopMonitor reports the pid file of a route monitor this port cannot stop.
-// The oracle reads the pid, checks the command line with ps and SIGTERMs it;
-// the Go port never starts one, but a Python run may have left one behind —
-// and silently deleting a live pid file would lose the only handle on it.
+// stopMonitor is stop_monitor(): read the pid file, confirm through ps(1) that
+// the pid still names this tool, SIGTERM it, then remove the pid file. A stale
+// pid file whose pid now names something else is removed without a signal.
+// The pid file of a live monitor is never deleted without stopping it first.
 func (r *Runner) stopMonitor(iface string) error {
 	if iface == "" {
 		return nil
 	}
 	pidfile := fmt.Sprintf(MonitorPIDTemplate, iface)
-	if !exists(r.Sys, pidfile) {
+	data, err := r.Sys.ReadFile(pidfile)
+	if err != nil {
 		return nil
 	}
-	r.logf("awg-quick: warning: the route monitor pays no attention to %s: the "+
-		"Go port does not manage it (docs/KNOWN-ISSUES.md)", pidfile)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		return nil
+	}
+	code, stdout, _ := r.exec(
+		[]string{PsPath, "-p", strconv.Itoa(pid), "-o", "command="}, nil, nil)
+	// A stale pidfile whose pid now names something else is never killed:
+	// the command line must be this tool, not merely a live pid.
+	if code != 0 || !strings.Contains(stdout, "awg-quick") {
+		r.Sys.Remove(pidfile)
+		return nil
+	}
+	_ = r.Sys.Terminate(pid)
+	r.Sys.Remove(pidfile)
 	return nil
 }
 

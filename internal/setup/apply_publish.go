@@ -35,27 +35,41 @@ type Generator interface {
 	Path() string
 }
 
-// StateLock is an exclusive, kernel-held lock on the state root directory.  It
-// lives on the directory itself, so it needs no lock file and never becomes
-// state of its own; the kernel drops it when the holder exits or is killed.
+// StateLock is a kernel-held lock on the state root directory.  It lives on
+// the directory itself, so it needs no lock file and never becomes state of
+// its own; the kernel drops it when the holder exits or is killed.  Publishers
+// take it exclusively; readers (--status) take it shared, so a read never
+// lands between the two renames of a publish.
 type StateLock struct {
 	file *os.File
 }
 
-// AcquireStateLock takes the lock or reports that another run holds it.
-func AcquireStateLock(root string) (*StateLock, error) {
+// acquireStateLock opens the root and takes the lock with flock(2).
+func acquireStateLock(root string, how int, consequence string) (*StateLock, error) {
 	handle, err := os.Open(root)
 	if err != nil {
-		return nil, ProvisionErrorf("cannot open the state directory %s (%s); "+
-			"nothing was applied.", root, errText(err))
+		return nil, ProvisionErrorf("cannot open the state directory %s (%s); %s.",
+			root, errText(err), consequence)
 	}
-	if err := syscall.Flock(int(handle.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := syscall.Flock(int(handle.Fd()), how|syscall.LOCK_NB); err != nil {
 		handle.Close()
 		return nil, &LockedError{Message: fmt.Sprintf(
-			"another awg-setup run holds the state lock on %s; nothing was "+
-				"applied.  The lock is released when that run exits.", root)}
+			"another awg-setup run holds the state lock on %s; %s.  The lock "+
+				"is released when that run exits.", root, consequence)}
 	}
 	return &StateLock{file: handle}, nil
+}
+
+// AcquireStateLock takes the exclusive lock or reports that another run holds it.
+func AcquireStateLock(root string) (*StateLock, error) {
+	return acquireStateLock(root, syscall.LOCK_EX, "nothing was applied")
+}
+
+// AcquireStateLockShared takes the shared (read) lock, the lock every read path
+// uses so it never observes a publish between its two renames.  A concurrent
+// exclusive holder is reported as locked, not as corrupt state.
+func AcquireStateLockShared(root string) (*StateLock, error) {
+	return acquireStateLock(root, syscall.LOCK_SH, "nothing was read")
 }
 
 // Release drops the lock; a nil lock is the no-op the oracle's release is.
@@ -215,7 +229,7 @@ func ProvisionFirstDevice(root string, plan *Plan, endpoint netip.Addr, device s
 		lock.Release()
 		if staging != "" {
 			if info, err := os.Lstat(staging); err == nil && info.IsDir() {
-				_ = removePrivateTree(staging)
+				_ = removeTree(staging)
 			}
 		}
 		if createdRoot {
@@ -322,11 +336,11 @@ func ProvisionFirstDevice(root string, plan *Plan, endpoint netip.Addr, device s
 		return applyFailure(err, say)
 	}
 	for _, name := range append(append([]string{}, names...), StateRecordPath) {
-		if err := FsyncPath(filepath.Join(staging, name)); err != nil {
+		if err := fsyncPath(filepath.Join(staging, name)); err != nil {
 			return applyFailure(err, say)
 		}
 	}
-	if err := FsyncPath(staging); err != nil {
+	if err := fsyncPath(staging); err != nil {
 		return applyFailure(err, say)
 	}
 
@@ -336,8 +350,14 @@ func ProvisionFirstDevice(root string, plan *Plan, endpoint netip.Addr, device s
 			"created — no config file and no state.", final, errText(err)), say)
 	}
 	staging = ""
-	if err := FsyncPath(root); err != nil {
-		return applyFailure(err, say)
+	if err := fsyncPath(root); err != nil {
+		// The rename already made the state live; the flush failed.  Saying
+		// "nothing was created" here would be false, and the deferred cleanup
+		// must not touch the published directory.
+		return applyFailure(&NotDurableError{Message: fmt.Sprintf(
+			"cannot flush %s after publishing the state directory (%s); the new "+
+				"state at %s is live but not durable.  The published state is "+
+				"kept; nothing was rolled back.", root, errText(err), final)}, say)
 	}
 
 	say("awg-setup: created the server-side configuration for the first device.")
@@ -379,6 +399,8 @@ func applyFailure(err error, say func(string)) int {
 		return ExitCorruptState
 	case *LockedError:
 		return ExitStateLocked
+	case *NotDurableError:
+		return ExitNotDurable
 	default:
 		return ExitGenFailed
 	}
@@ -396,6 +418,20 @@ type ManagedState struct {
 // manifest, then returns the devices the record describes.
 func ReadManagedState(probes ProbeAdapter, stateDir string) (*ManagedState, error) {
 	recordPath := filepath.Join(stateDir, StateRecordPath)
+	// state.json is not exempt from the regular-file and 0600 checks the other
+	// state files get.  An absent or unreadable record falls through to the
+	// ReadFile path below so its message stays the oracle's.
+	if info, statErr := probes.Stat(recordPath); statErr == nil && info != nil {
+		if !info.Mode().IsRegular() {
+			return nil, &CorruptError{Message: fmt.Sprintf(
+				"%s is not a regular file; nothing was applied.", recordPath)}
+		}
+		if info.Mode().Perm() != 0o600 {
+			return nil, &UnsafeError{Message: fmt.Sprintf(
+				"state file %s is not private (mode %04o); refusing to use it.  "+
+					"Nothing was applied.", recordPath, info.Mode().Perm())}
+		}
+	}
 	text, err := probes.ReadFile(recordPath)
 	if err != nil {
 		if os.IsNotExist(err) {

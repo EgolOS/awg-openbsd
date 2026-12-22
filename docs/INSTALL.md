@@ -13,77 +13,84 @@ test VPS, and every limit is listed in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md).
 
 | Thing | Value |
 |---|---|
-| Documentation pin | public tag `v0.6.1` (the native measurements came from `v0.5.0`, `21554c6`; §0.1 says which parts were re-measured) |
+| Documentation pin | public tag `v0.6.2` (native lab measurements 2026-12-22; the earlier field measurements came from `v0.5.0`, `21554c6`; §0.1 says what was re-measured) |
 | Target OS | OpenBSD 8.0 amd64 (7.9 is compile-only history, not installer/runtime support) |
 | Installer | `install.sh` in the repository root |
 | Tunnel tools | `awg-quick`, `awg-config-gen`, `awg-setup` — Go binaries from `make go-build`; patched `ifconfig(8)`, optional `awgctl` |
-| What this tag repairs | `--all` completes (KI-01/KI-02/KI-03), and the tunnel tools are independent ISC programs rather than the GPL bash tool — §3.3 |
+| What this tag repairs | `--all` completes (KI-01/KI-02/KI-03), the kernel and `awgctl` hardening, the Go tool parity gaps and the installer/documentation residuals listed in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md) |
 
-### 0.1 What `v0.6.1` changed in the measurements on this page
+### 0.1 What `v0.6.2` changed in the measurements on this page
 
-The full end-to-end run behind §0's "what was measured" was made at `v0.5.0`.
-Since then the **tunnel tools became Go binaries** (`v0.6.0`), and `v0.6.1` fixes
-the IPv4 `/32` route syntax in `awg-quick`, dual-stack/NAT66/DNS rendering in
-`awg-config-gen`, the PF MSS suggestion in `install.sh` (now derived from the
-tunnel MTU instead of fixed), and the operator docs. The kernel, `ifconfig`,
-`awgctl` and the installer's transaction are unchanged; the change inside
-`install.sh` is limited to computing the suggested PF `max-mss` value.
+The earlier field record was made at `v0.5.0`; the tunnel tools became Go
+binaries at `v0.6.0`; `v0.6.1` fixed IPv4 `/32` route syntax, dual-stack/NAT66
+and DNS rendering, and the derived PF MSS value. `v0.6.2` adds the AIP-lookup
+and index-freelist hardening, effective timing-margin validation, hostname
+endpoint resolution before `unveil`, atomic `SIOCSAWG`, the Go route monitor
+and exclusive DNS backup, generator safety/validation fixes, `awg-setup
+--version`, the installer rollback banner fix and the resolver-pass ordering
+note. See [`RELEASE-NOTES-v0.6.2.md`](RELEASE-NOTES-v0.6.2.md) for the complete
+list.
 
 So, at this tag:
 
-- **Still measured end to end:** the kernel/`ifconfig`/`awgctl` transaction, the
-  reboot, `--uninstall`, and the rollback pair — the `v0.5.0` record stands,
-  because the code that performs it did not change.
-- **Newly measured at this tag:** Go/Python parity (23 recorded cases, 6
-  detection plans), the generator golden (91 invocations), `make check`
-  including `check-go`, the export gates (`make check` in the public tree), and
-  the `v0.6.1` tunnel fix deployed on a live OpenBSD 8.0 host: the new
-  `awg-quick` brought `awg0` up without `Table = off`, and a client carried
-  IPv4, IPv6 and DNS traffic.
-- **Not measured at this tag:** `install.sh --all` end to end on a freshly
-  installed OpenBSD host with the `v0.6.0`/`v0.6.1` changes. The packaging step
-  changed in `v0.6.0` and the PF MSS helper changed in `v0.6.1`; a fresh run
-  would exercise both. Treat it as *not run*, not as a pass.
+- **Measured in the 2026-12-22 native lab cycle:** a clean disposable OpenBSD
+  8.0 amd64 VM completed a full `install.sh --all` including KARL relink objects
+  (2,486 objects, 677 MB), booted `AWG.MP#0` with boot-time relink, passed the
+  native timing matrix, hostname/atomic `awgctl` tests, versionless 3.1
+  `awgctl up`, and the route-monitor restore/cleanup checks; `--rollback`
+  printed the stock banner and the rebooted kernel was `GENERIC.MP#84`; all
+  three `--version` flags exited 0.
+- **Measured earlier and still relevant:** the kernel/`ifconfig`/`awgctl`
+  transaction, reboot, `--uninstall` and rollback pair were exercised end to
+  end on a real host at `v0.5.0`; `make check`, the generator golden (91
+  invocations) and the exported public tree gates are green at this candidate.
+- **Not measured at this tag:** a real-host rollback from a shipped archive,
+  `make check` on OpenBSD, live `pfctl -f` reload, IPv6 tunnel traffic beyond
+  the historical bounded pass, throughput, soak or a multi-client matrix.
+  Those are listed as not run in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md).
 
 Two things about this release are easy to confuse, and the difference decides
 what you may believe:
 
-- **What was measured end to end:** `install.sh --check` → `--all` → reboot →
-  `--uninstall` on a real host, from the `v0.5.0` release-candidate archive
-  listed in [`RELEASE-PINS.md`](RELEASE-PINS.md), with the rollback pair present
-  at every step. The kernel, `ifconfig` and `awgctl` in this tag match that
-  archive; `v0.6.0` changed the tunnel-tool packaging and `v0.6.1` changed the
-  PF MSS suggestion helper and the tunnel fixes listed above. The record, with
-  the log each number comes from, is
-  [What was measured](https://github.com/EgolOS/awg-openbsd/releases/tag/v0.5.0).
-- **What was not:** a fresh `--all` install with the `v0.6.0`/`v0.6.1` tools,
-  `--rollback` on a real host, and the suite on OpenBSD. Those are *not run*,
-  which is not a pass.
+- **What was measured end to end:** `install.sh --all` on a disposable OpenBSD
+  8.0 VM from this candidate, including KARL relink object publication and
+  boot-time relinking, plus `--rollback` to the stock kernel. The earlier
+  `v0.5.0` record covers the real-host end-to-end transaction up to
+  `--uninstall`; `v0.6.0` changed tunnel-tool packaging and `v0.6.1`/`v0.6.2`
+  changed generated configs, PF values, the kernel and `awgctl`, so read the
+  release-specific table above rather than treating the older record as a
+  measurement of every current byte.
+- **What was not:** a real-host rollback from a shipped archive, the suite on
+  OpenBSD, and the performance/stability claims listed below. Those are *not
+  run*, which is not a pass.
 
 Consequences you must carry with you:
 
 1. **`install.sh --all` is the supported one-shot path at this tag.** It builds
    `awgctl` from a private copy of its four sources, so the checkout does not
    have to be readable by `_awgbuild`, and it publishes kernel, `ifconfig`,
-   header, `awgctl` and `awg-quick` as one generation — §3.3.
+   header, `awgctl`, `awg-quick` and the KARL relink objects as one generation.
 2. **Your first install has not been run on your hardware.** Treat it as a lab
    step: keep the console (§1.1) and the backup (§1.3), and do not read this
    page as a validation report for your machine.
-3. **The `v0.4.0` tag cannot be installed with `--all`** — its `awgctl` does
-   not compile under `-Werror` (KI-01/KI-02). An older guide that pins `v0.4.0`
-   is out of date; use this tag.
-4. Nothing here claims throughput, soak behaviour, a second concurrent client,
+3. **Use the pinned tag.** Verify the tree before you run anything: on the
+   pinned tag (`git checkout --detach v0.6.2`, §1.4), `git rev-parse HEAD` must
+   equal the release commit in the `v0.6.2` row of
+   [`RELEASE-PINS.md`](RELEASE-PINS.md), and `sha256 -C MANIFEST.sha256` must
+   print every line `OK`. If you are on `main` instead, `main` carries
+   documentation and pin commits after the tag: compare
+   `git rev-parse v0.6.2^{commit}` with that row and check that
+   `git diff --stat v0.6.2` touches only those docs/pins, because the release
+   artifacts and their digests describe the tagged tree. A checkout that fails
+   either check is not this release.
+4. **The archive on the release page** carries the same sources plus the three
+   prebuilt `build/` tools; its `MANIFEST.sha256` lists every source file at the
+   tag plus the three binaries, and the binaries are pinned in the same
+   manifest. The archive is built from the tagged tree, so the pin row in
+   `RELEASE-PINS.md` is added by the post-tag commit on `main`.
+5. Nothing here claims throughput, soak behaviour, a second concurrent client,
    or a native test-suite run. Those are listed as not run in
    [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md).
-
-Verify the tree before you run anything: `git rev-parse HEAD` must equal the
-`v0.6.1` row in [`RELEASE-PINS.md`](RELEASE-PINS.md), and
-`sha256 -C MANIFEST.sha256` prints 84 `OK` lines. A checkout that fails either
-check is not this release, and nothing below applies to it. The archive on the
-release page carries those same sources plus the three prebuilt `build/` tools;
-its `MANIFEST.sha256` lists 87 files, so every source file at the tag is
-byte-identical to its copy in the tarball, and the three binaries are pinned in
-the same manifest.
 
 Where a command below prints a pin, it is this page's pin: if it prints anything
 else, stop — no command here has been checked against that tree.
@@ -222,15 +229,16 @@ the default branch. `git` is not in the base system:
 doas pkg_add git
 git clone https://github.com/EgolOS/awg-openbsd
 cd awg-openbsd
-git -c advice.detachedHead=false checkout --detach v0.6.1
+git -c advice.detachedHead=false checkout --detach v0.6.2
 ```
 
 The tag's commit object and the archive's `sha256` are recorded in
 [`RELEASE-PINS.md`](RELEASE-PINS.md), which is the table this page is checked
-against: compare your `git rev-parse HEAD` with the row for `v0.6.1` once the
-post-tag commit that adds it is on `main` (the archive is built from the tagged
-tree, so its row is added by the commit after the tag; `MAINTENANCE.md` §4
-step 5). `--detach`
+against: on this detached tag, compare `git rev-parse HEAD` with the `v0.6.2`
+release commit in that row. The row was added by the post-tag commit on `main`
+(the archive is built from the tagged tree, so its row cannot be inside it;
+`MAINTENANCE.md` §4 step 5), so `main`'s own HEAD may be that later docs/pin
+commit — the pin check applies to the tag, not to `main` HEAD. `--detach`
 pins you to the commit instead of a branch that can move under you. Stay in this
 directory for §2–§9.
 
@@ -509,8 +517,9 @@ root nor the install lock, because the only thing it writes is `$AWG_LOCAL_SBIN`
 no kernel, no `ifconfig`, no `/etc`, no install manifest, no file in the source
 tree.
 
-Where a Go tool and the Python oracle disagree, the difference is a defect: run
-`sh tests/parity/run-parity.sh` and report the case.
+Where a Go tool and the Python oracle disagree, the difference is a defect: in
+the development repository, run `sh tests/parity/run-parity.sh` and report the
+case (the parity harness is not part of the exported public tree).
 
 ## 6. First tunnel: legacy, IPv4, split tunnel
 
@@ -690,11 +699,13 @@ echo 'net.inet6.ip6.forwarding=1' | doas tee -a /etc/sysctl.conf
 
 `install.sh` reads the tunnel `MTU` from the `[Interface]` section of the
 configs in `/etc/amnezia/amneziawg/*.conf` and prints the MSS clamp derived
-from the smallest of them — `max-mss = MTU - 40` — leaving `/etc/pf.conf`
-alone. On a host whose only config is a 3.1-full tunnel (MTU 1080) it prints:
+from the smallest of them — `max-mss = MTU - 40` for IPv4-only tunnels, or
+`max-mss = MTU - 60` when an `Address` line carries an IPv6 address (dual-stack,
+where the IPv6+TCP headers are 60 bytes) — leaving `/etc/pf.conf` alone. On a
+host whose only config is a dual-stack 3.1-full tunnel (MTU 1280) it prints:
 
 ```text
-match on awg scrub (max-mss 1040)
+match on awg scrub (max-mss 1220)
 ```
 
 A minimal full-tunnel fragment, to be **merged into your existing reviewed
@@ -882,10 +893,9 @@ never contained. `/usr/local/sbin/awg-quick` (and any config you left in
 running kernel can no longer create `awg(0)`. That is expected, not a failed
 restore: remove the script and configs yourself, or use `--uninstall` (§9.3).
 
-> KI-05: the rollback path prints an empty value in its relink warning and a
-> final `REBOOT REQUIRED to load the AWG kernel` banner that belongs to an
-> install. The action itself is correct; judge it by `uname -v`, `sha256 -C` and
-> `install.sh --check`, not by the banner.
+> KI-05 is fixed: the rollback banner now names what was restored (stock
+> `GENERIC.MP` for generation 1, or the restored AWG.MP generation), so
+> `uname -v`, `sha256 -C` and `install.sh --check` agree with the message.
 
 ### 9.2 If the machine does not boot
 

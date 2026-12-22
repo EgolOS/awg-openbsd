@@ -9,7 +9,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,31 +52,18 @@ func CmdCheck(filePath, manifestPath string, asJSON bool) (int, error) {
 	if len(cfg.Interface.DNS) > 0 {
 		fields["DNS"] = strings.Join(cfg.Interface.DNS, ", ")
 	}
-	if cfg.Interface.MTU != 0 {
-		fields["MTU"] = strconv.Itoa(cfg.Interface.MTU)
+	// Parse leaves scalar strings raw; Validate coerces them. `check` reports
+	// on the raw file, so read the raw values here — reading the zero-valued
+	// parsed fields hid every invalid MTU/ListenPort/Table/keepalive, and the
+	// old peer loop let the last peer overwrite an earlier peer's fields.
+	if cfg.Interface.Has("MTU") {
+		fields["MTU"] = cfg.Interface.RawMTU()
 	}
-	if cfg.Interface.ListenPort != 0 {
-		fields["ListenPort"] = strconv.Itoa(cfg.Interface.ListenPort)
-	}
-	if cfg.Interface.Has("Table") {
-		fields["Table"] = cfg.Interface.Table.String()
+	if cfg.Interface.Has("ListenPort") {
+		fields["ListenPort"] = cfg.Interface.RawListenPort()
 	}
 	if cfg.Interface.Version != "" {
 		fields["Version"] = cfg.Interface.Version
-	}
-	for _, peer := range cfg.Peers {
-		if peer.PresharedKey != "" {
-			fields["PresharedKey"] = peer.PresharedKey
-		}
-		if peer.Endpoint != "" {
-			fields["Endpoint"] = peer.Endpoint
-		}
-		if len(peer.AllowedIPs) > 0 {
-			fields["AllowedIPs"] = strings.Join(peer.AllowedIPs, ", ")
-		}
-		if peer.Keepalive != 0 {
-			fields["PersistentKeepalive"] = strconv.Itoa(peer.Keepalive)
-		}
 	}
 
 	// The report's lists are always JSON arrays: the oracle emits [] for an
@@ -146,6 +132,43 @@ func CmdCheck(filePath, manifestPath string, asJSON bool) (int, error) {
 				if _, err := netip.ParseAddr(item); err != nil {
 					invalid = append(invalid, fmt.Sprintf("%s: %s is not an IP address", key, pyRepr(item)))
 				}
+			}
+		}
+	}
+
+	// Table is not an AWG obfuscation field, so it is not in FIELD_BY_NAME;
+	// validate its raw value independently instead of reporting the
+	// unvalidated zero-value "auto".
+	if cfg.Interface.Has("Table") {
+		if raw := cfg.Interface.RawTable(); !validTableValue(raw) {
+			invalid = append(invalid, fmt.Sprintf("Table: %s is not auto, off or a routing table id (1..65535)", pyRepr(raw)))
+		}
+	}
+
+	// Each peer is validated on its own: the report must never let a later
+	// peer's valid value hide an earlier peer's invalid one.
+	for _, peer := range cfg.Peers {
+		if _, err := checkKey(peer.PublicKey, "PublicKey"); err != nil {
+			invalid = append(invalid, err.Error())
+		}
+		if peer.PresharedKey != "" {
+			if _, err := checkKey(peer.PresharedKey, "PresharedKey"); err != nil {
+				invalid = append(invalid, err.Error())
+			}
+			// inferProfile only needs to know a PSK is present.
+			recognised["PresharedKey"] = peer.PresharedKey
+		}
+		if peer.Endpoint != "" && !endpointValid(peer.Endpoint) {
+			invalid = append(invalid, fmt.Sprintf("Endpoint: %s is not host:port with a port in 1..65535", pyRepr(peer.Endpoint)))
+		}
+		for _, item := range peer.AllowedIPs {
+			if _, err := netip.ParsePrefix(item); err != nil {
+				invalid = append(invalid, fmt.Sprintf("AllowedIPs: %s is not an address/prefix", pyRepr(item)))
+			}
+		}
+		if peer.Has("PersistentKeepalive") {
+			if _, _, err := parseRange(peer.RawKeepalive(), 43200, "PersistentKeepalive"); err != nil {
+				invalid = append(invalid, err.Error())
 			}
 		}
 	}
@@ -389,13 +412,24 @@ func CmdCheck(filePath, manifestPath string, asJSON bool) (int, error) {
 }
 
 func endpointValid(value string) bool {
-	m := regexp.MustCompile(`^(\[[0-9a-fA-F:]+\]|[^:/\\s]+):\d+$`).FindStringSubmatch(value)
-	if m == nil {
+	_, err := awgconf.ParseEndpoint(value, 0, "Endpoint")
+	return err == nil
+}
+
+func validTableValue(value string) bool {
+	if value == "auto" || value == "off" {
+		return true
+	}
+	if value == "" {
 		return false
 	}
-	port := value[strings.LastIndex(value, ":")+1:]
-	p, err := strconv.Atoi(port)
-	return err == nil && p >= 1 && p <= 65535
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(value)
+	return err == nil && n >= 1 && n <= 65535
 }
 
 func isAWG31Only(name string) bool {

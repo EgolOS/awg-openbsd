@@ -25,6 +25,8 @@ type Result struct {
 	Data   []byte
 	Value  string
 	DirEnt []os.DirEntry
+	PID    int
+	Lines  []string
 }
 
 // Recording is a fake System that records every call and returns scripted results.
@@ -106,6 +108,55 @@ func (r *Recording) WriteFile(path string, data []byte, mode os.FileMode) error 
 	res := r.record("WriteFile", args, Result{})
 	return res.Error
 }
+
+// CreateExclusive implements the O_EXCL create for recording.
+func (r *Recording) CreateExclusive(path string, data []byte, mode os.FileMode) error {
+	args := []any{path, data, mode}
+	res := r.record("CreateExclusive", args, Result{})
+	return res.Error
+}
+
+// StartDetached implements the detached process launch for recording. The
+// scripted Result.PID is the child pid; Result.Error is a failed launch.
+func (r *Recording) StartDetached(argv []string) (int, error) {
+	args := []any{argv}
+	res := r.record("StartDetached", args, Result{})
+	return res.PID, res.Error
+}
+
+// Terminate implements SIGTERM-by-pid for recording.
+func (r *Recording) Terminate(pid int) error {
+	args := []any{pid}
+	res := r.record("Terminate", args, Result{})
+	return res.Error
+}
+
+// OpenStream implements the line stream over a running command for recording.
+// The scripted Result.Lines are yielded in order; Result.Error fails the open.
+func (r *Recording) OpenStream(argv []string) (LineStream, error) {
+	args := []any{argv}
+	res := r.record("OpenStream", args, Result{})
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	return &recordingStream{lines: res.Lines}, nil
+}
+
+type recordingStream struct {
+	lines []string
+	index int
+}
+
+func (s *recordingStream) Next() (string, bool) {
+	if s.index >= len(s.lines) {
+		return "", false
+	}
+	line := s.lines[s.index]
+	s.index++
+	return line, true
+}
+
+func (s *recordingStream) Close() error { return nil }
 
 func (r *Recording) Rename(oldpath, newpath string) error {
 	args := []any{oldpath, newpath}

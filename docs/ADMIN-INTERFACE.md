@@ -15,9 +15,11 @@ Two artefacts carry the management path:
 | `sbin/awg-quick` | 832 lines, bash, as the tree carried it at `dcd68e0` — the retired tool, replaced in v0.5.0 by an independent Python program (`docs/AWG-QUICK-SPEC.md`) | 19 `ifconfig` invocations (25 mentions, 6 of them comments) |
 
 The `sys/conf/files` hunk is **not** in the ifconfig patch — it lives in
-`awg-openbsd.patch:5764-5774` (8 added lines, 4 anchors) alongside the four new
-kernel files (`awg-openbsd.patch` is 5 778 lines: `if_awg.h`, `if_awg.c`,
-`awg_noise.h`, `awg_noise.c` + `conf/files`). `generate-patch.sh` regenerates it
+`awg-openbsd.patch` (the `sys/conf/files` block: 8 added lines, 4 anchors;
+locate it with `grep -n 'pseudo-device awg' awg-openbsd.patch`) alongside the
+four new kernel files (`awg-openbsd.patch` carries `if_awg.h`, `if_awg.c`,
+`awg_noise.h`, `awg_noise.c`, the `conf/files` block and `kern_pledge.c`; line
+count: `wc -l awg-openbsd.patch`). `generate-patch.sh` regenerates it
 and `make check-patch` gates drift.
 
 ### 1.1 The 768 added lines, by section
@@ -199,7 +201,8 @@ wholesale; until then it is a second config path for no measured gain.
   entries in `tools/upstream/8.0.sha256`), then
   diff 7.9 → 8.0 (and -current snapshots) restricted to the 8 anchor sites, so
   "the patch is cheap" becomes a measured line count per release rather than a
-  claim. `awg-dev upstream-diff` already does this for `if_wg.c`; extend it to
+  claim. `awg-dev upstream-diff` (development repository) already does this for
+  `if_wg.c`; extend it to
   the keyword table.
 - **Would OpenBSD take an `awgconf` keyword.** File it on `openbsd-misc` and in
   [upstream PR #2](https://github.com/TrueBad0ur/awg-openbsd-kernel/pull/2); a keyword accepted upstream removes the

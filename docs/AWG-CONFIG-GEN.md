@@ -88,9 +88,9 @@ and every field has an explicit flag (`--S4`, `--ContentPaddingAddition`,
 `3.1-full` is the recommended default for a 3.1 tunnel. `max` is the honest
 extreme and it is slow by construction: `ContentPaddingAddition = 10-100` plus
 `RandomTrailers` costs 188 bytes of shape per packet against `3.1-full`'s 120,
-so on a 1280-byte underlay `max` derives MTU 1012 where `3.1-full` derives 1080
-(measured, not estimated). Pick it when the fingerprint is worth the throughput,
-not as a starting point.
+so on the default 1480 path `max` derives MTU 1212 where `3.1-full` derives 1280
+(on a 1280-byte underlay they derive 1012 and 1080; measured, not estimated).
+Pick it when the fingerprint is worth the throughput, not as a starting point.
 
 ### Which knobs are load-bearing
 
@@ -143,16 +143,28 @@ in the 2026-12-03 live test a 3.1 tunnel handshook and answered ping at
 MTU 1280 while every page load stalled, because padding pushed the datagram
 past the tunnel MTU. Lowering it to 1200 fixed it.
 
-`--path-mtu` is the underlay (mobile default 1280), `--mtu` overrides the
-result, and the derivation is printed into both the client file and the
-manifest so the number is never a mystery. Any profile whose derived MTU lands
-under 1200 carries a warning — `3.1-full` as well as `max` — and it appears in
-two places: `mtu.warning` in the manifest and a `# WARNING:` comment at the top
-of the client file. A successful run writes nothing to stderr; stdout is the
-manifest JSON and the warning travels inside it. The wording is
-profile-neutral on purpose ("this padding set costs N bytes of MTU; a narrower
-`--ContentPaddingAddition` or a smaller `--trailer-budget` buys it back"),
-because the branch fires from the padding set, not from the profile name.
+`--path-mtu` defaults to **1480**, so `3.1-full` derives the IPv6 minimum tunnel
+MTU of **1280** (1480 − 80 − 24 − 32 − 64 = 1280). IPv6 links require at least
+1280, and Android's `VpnService.Builder.establish()` rejects an IPv6 address
+below it with `Cannot set address`; use `--path-mtu 1280` only for an IPv4-only
+tunnel on a 1280-byte underlay. `--mtu` overrides the derived result, and the
+derivation is printed into both the client file and the manifest so the number
+is never a mystery. Any profile whose derived MTU lands under 1200 carries a
+warning — `3.1-full` on a 1280 path as well as `max` — and a dual-stack tunnel
+under 1280 carries an IPv6 warning recommending a higher `--path-mtu` or less
+padding. The warning appears in two places: `mtu.warning` in the manifest and a
+`# WARNING:` comment at the top of the client file. A successful run writes
+nothing to stderr; stdout is the manifest JSON and the warning travels inside
+it. The wording is profile-neutral on purpose ("this padding set costs N bytes
+of MTU; a narrower `--ContentPaddingAddition` or a smaller `--trailer-budget`
+buys it back"), because the branch fires from the padding set, not from the
+profile name.
+
+The PF MSS clamp follows the same headers: `max-mss = tunnel MTU − 40` for an
+IPv4-only tunnel, and `max-mss = tunnel MTU − 60` for dual-stack (40-byte IPv6
+header + 20-byte TCP header) so a clamped segment still fits the tunnel MTU.
+`install.sh` uses the same rule and selects `− 60` when any `Address` line in
+`/etc/amnezia/amneziawg/*.conf` carries an IPv6 address.
 
 ### One resolver address, and the rule ordering that makes it work
 
@@ -169,6 +181,20 @@ is exactly the failure seen in the live test before the rules were reordered.
 
 The generator cannot prove the snippet itself — it has no pf on the host it
 runs on. Load it with `pfctl -nf` first, always.
+
+### Android Private DNS (DoT) is allowed by default
+
+Android's Private DNS setting opens DNS-over-TLS (TCP 853) to the provider
+hostname configured on the device, through the active VPN. The generated PF
+snippet blocks port 53 to every address except the tunnel resolver, but leaves
+port 853 open through the tunnel (`port { 53 }` in the per-peer block), so a
+named provider such as `dns.google` works while Private DNS stays on; the DoT
+traffic still exits through the VPN server. Pass `--block-dot` to restore the
+strict `{ 53, 853 }` per-peer block (appropriate when the resolver is a
+mandatory policy/filter). Android's *Automatic* Private DNS mode targets the
+tunnel resolver itself on port 853, where this generator installs no DoT
+listener, so use a named provider hostname or turn Private DNS off — the port
+853 pass alone does not make Automatic mode work.
 
 ### Dual-stack is opt-in, and the default is IPv4-only
 
@@ -195,7 +221,10 @@ single-stack peer, so such a manifest is byte-identical to the pre-v6 output.
 
 `--dual-stack` alone does not give the tunnel NAT66 on the server side: that
 needs the host's global IPv6 address, and `--nat6` is the flag for it (next
-section).
+section). Keep the tunnel MTU at 1280 or higher for IPv6 clients (Android
+rejects lower with `Cannot set address`); with the default `--path-mtu 1480`
+`3.1-full` derives exactly 1280, while `max` derives 1212 and emits a warning —
+raise `--path-mtu` or use `3.1-full` for dual-stack.
 
 ### NAT66 needs the host's global address, so it is a flag and never a guess
 
@@ -294,6 +323,9 @@ whose private key it does not hold.
 would use to refuse it.
 
 ## Tests
+
+These tests live in the development repository (the exported public tree carries
+no tests and no Python files):
 
 ```sh
 python3 tools/tests/test_awg_config_gen.py

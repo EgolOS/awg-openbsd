@@ -59,7 +59,7 @@ func ResolveEndpoints(cfg *awgconf.Config, host HostState) ([]ResolvedPeer, erro
 		switch {
 		case peer.Endpoint == "":
 		case peer.EndpointIsLiteral:
-			item.IP = peer.EndpointHost
+			item.IP = canonicalEndpointIP(peer.EndpointHost)
 			item.Port = peer.EndpointPort
 		default:
 			candidates := host.Candidates[peer.Endpoint]
@@ -69,7 +69,7 @@ func ResolveEndpoints(cfg *awgconf.Config, host HostState) ([]ResolvedPeer, erro
 					cfg.Source, peer.Endpoint, peer.EndpointHost)
 			}
 			chosen := ChooseEndpoint(cfg, candidates)
-			item.IP = chosen.IP
+			item.IP = canonicalEndpointIP(chosen.IP)
 			item.Port = chosen.Port
 		}
 		resolved = append(resolved, item)
@@ -111,6 +111,17 @@ func PreferredFamilies(cfg *awgconf.Config) []int {
 		}
 	}
 	return families
+}
+
+// canonicalEndpointIP normalises an endpoint address to one text form. A
+// non-canonical literal (compressed zeros, upper-case hex, `0:0:…`) must map
+// to the same key as the netip.Addr text the §6 step 10 route uses, because
+// step 8 stores the gateway under this key and step 10 looks it up.
+func canonicalEndpointIP(value string) string {
+	if address, err := netip.ParseAddr(value); err == nil {
+		return address.String()
+	}
+	return value
 }
 
 func hasFamily(families []int, family int) bool {

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/EgolOS/awg-openbsd/internal/awgconf"
 )
 
 // FieldKind represents the type of an AWG field.
@@ -82,7 +84,7 @@ var FIELD_BY_NAME = make(map[string]FieldSpec)
 
 // FIELD_MIN holds the minimum values for S1-S4 (12).
 var FIELD_MIN = map[string]int{
-	"S1": 12, "S2": 12, "S3": 12, "S4": 12,
+	"S1": 12, "S2": 12, "S3": 12, "S4": 12, "MTU": 576,
 }
 
 // FIELDS_31 are the 3.1-only fields.
@@ -531,6 +533,11 @@ func interfaceNetworks(value string) []netip.Prefix {
 	return networks
 }
 
+// resolveEndpoint fills in the default port when the operator omitted it and
+// hands the result to awgconf.ParseEndpoint, the single endpoint grammar the
+// config parser and `check` use. One parser means a bad host, a bracketed
+// non-address, an invalid port or a stray colon is refused here exactly as it
+// would be in a hand-written config.
 func resolveEndpoint(value string, port int) (string, error) {
 	text := strings.TrimSpace(value)
 	if text == "" {
@@ -539,44 +546,37 @@ func resolveEndpoint(value string, port int) (string, error) {
 	if port < 1 || port > 65535 {
 		return "", refuse("--port must be 1..65535")
 	}
-	if strings.HasPrefix(text, "[") {
-		m := regexp.MustCompile(`^\[([0-9A-Fa-f:.]+)\](?::(\d+))?$`).FindStringSubmatch(text)
-		if m == nil {
+
+	candidate := text
+	switch {
+	case strings.HasPrefix(text, "["):
+		if end := strings.IndexByte(text, ']'); end >= 0 && text[end+1:] == "" {
+			candidate = text + ":" + strconv.Itoa(port)
+		}
+	case !strings.Contains(text, ":"):
+		candidate = text + ":" + strconv.Itoa(port)
+	case strings.Count(text, ":") > 1:
+		if _, err := netip.ParseAddr(text); err == nil {
+			candidate = "[" + text + "]:" + strconv.Itoa(port)
+		}
+	}
+
+	parsed, err := awgconf.ParseEndpoint(candidate, 0, "--endpoint")
+	if err != nil {
+		if strings.HasPrefix(text, "[") {
 			return "", refuse("--endpoint %s is not a valid [IPv6] or [IPv6]:port", pyRepr(value))
 		}
-		p := m[2]
-		if p == "" {
-			p = strconv.Itoa(port)
-		}
-		return "[" + m[1] + "]:" + p, nil
-	}
-	if strings.Count(text, ":") > 1 {
-		if _, err := netip.ParseAddr(text); err == nil {
-			return "[" + text + "]:" + strconv.Itoa(port), nil
-		}
-		return "", refuse("--endpoint %s has more than one colon; write [IPv6]:port", pyRepr(value))
-	}
-	host, sport, found := strings.Cut(text, ":")
-	if found {
-		p, err := strconv.Atoi(sport)
-		if err != nil || p < 1 || p > 65535 {
-			return "", refuse("--endpoint %s has no usable port after the colon", pyRepr(value))
-		}
-		return host + ":" + sport, nil
-	}
-	if !HOSTNAME_LABEL_RE.MatchString(host) {
-		ok := true
-		for _, label := range strings.Split(host, ".") {
-			if !HOSTNAME_LABEL_RE.MatchString(label) {
-				ok = false
-				break
-			}
-		}
-		if !ok {
+		if strings.ContainsAny(text, " 	\r\n") || !strings.Contains(text, ":") {
 			return "", refuse("--endpoint %s is not a valid hostname or address", pyRepr(value))
 		}
+		return "", refuse("--endpoint %s is not a valid host:port", pyRepr(value))
 	}
-	return host + ":" + strconv.Itoa(port), nil
+
+	host := parsed.Host
+	if parsed.Family == 6 {
+		host = "[" + host + "]"
+	}
+	return host + ":" + strconv.Itoa(parsed.Port), nil
 }
 
 func reservedHost(addr netip.Addr, net netip.Prefix) string {

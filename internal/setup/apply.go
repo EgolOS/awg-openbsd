@@ -34,6 +34,14 @@ type LockedError struct{ Message string }
 
 func (e *LockedError) Error() string { return e.Message }
 
+// NotDurableError means the publish rename succeeded, so the new state is live,
+// but the state root could not be flushed to disk.  It is not "nothing was
+// created": the caller keeps the previous generation and reports this class
+// with its own exit code.
+type NotDurableError struct{ Message string }
+
+func (e *NotDurableError) Error() string { return e.Message }
+
 // ProvisionErrorf builds a ProvisionError.
 func ProvisionErrorf(format string, args ...any) error {
 	return &ProvisionError{Message: fmt.Sprintf(format, args...)}
@@ -170,7 +178,7 @@ func DiscardStaging(root string, say func(string)) ([]string, error) {
 				"incomplete staging entry %s is not an owned private directory; "+
 					"refusing to touch it.  Nothing was applied.", path)}
 		}
-		if err := removePrivateTree(path); err != nil {
+		if err := removeTree(path); err != nil {
 			return nil, ProvisionErrorf("cannot remove %s (%s); nothing was applied.",
 				path, errText(err))
 		}
@@ -270,6 +278,14 @@ func manifestJSONError(err error) string {
 	}
 	return text
 }
+
+// fsyncPath and removeTree are the two filesystem effects a test has to be
+// able to fail: a publish whose state root cannot be flushed, and a previous
+// generation whose removal fails.  Production uses the real functions.
+var (
+	fsyncPath  = FsyncPath
+	removeTree = removePrivateTree
+)
 
 // FsyncPath flushes a file or directory to disk.
 func FsyncPath(path string) error {

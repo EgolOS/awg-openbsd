@@ -440,6 +440,9 @@ and
 Without an explicit
 .Ic Version
 key, a file that sets any 3.1-only key selects 3.1, otherwise legacy.
+An explicit
+.Ic Version = legacy
+with any 3.1-only key is refused.
 .Sh SECRET LIFETIME
 The private key, header protection key and preshared key are read into
 heap buffers and wiped with
@@ -476,6 +479,11 @@ on
 (read) and
 .Pa /sbin/ifconfig
 (execute).
+Endpoint hostnames are resolved with
+.Fn getaddrinfo
+before
+.Fn unveil ,
+so resolver files and DNS sockets stay outside the sandbox.
 .Sh ENVIRONMENT
 .Bl -tag -width Ds
 .It Ev AWGCTL_DEBUG

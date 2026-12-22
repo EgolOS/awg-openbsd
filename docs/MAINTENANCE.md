@@ -12,7 +12,17 @@ was compared against. The tags that exist, their commits and their archive
 digests are in [`RELEASE-PINS.md`](RELEASE-PINS.md); that table, not this page,
 is the authority.
 
+**Tooling scope.** The exported public tree carries the driver, installer,
+patch generator and Go tools. `build/awg-dev`, `tools/sync-check.py`,
+`make update-manifest`, `make check-manifest`, `make check-citations`,
+`tools/create-release-archive.sh`, the tests and the lab exist only in the
+private development repository. Public-tree checks are `sh -n` on the shell
+gates, `sh generate-patch.sh --check`, `make go-build`, and `make check` (which
+runs `check-syntax`, `check-patch`, and `go-fmt`/`go-vet` when Go is present).
+
 ## 1. Get the new tree and report the delta
+
+In the development repository (the `awg-dev` tool is not in the public tree):
 
 ```sh
 cd /tmp
@@ -26,8 +36,9 @@ build/awg-dev sync-check --base /tmp/sys80/sys/net/if_wg.c \
                             --new  /tmp/sys81/sys/net/if_wg.c
 ```
 
-`sync-check.py` exits non-zero when anything needs action — a conflicting
-function, or one added or removed upstream — so it can gate a release script.
+`awg-dev sync-check` (the Go port of the former `sync-check.py`) exits non-zero
+when anything needs action — a conflicting function, or one added or removed
+upstream — so it can gate a release script.
 `awg-dev upstream-diff --tree <sys>` answers the other question: how far the
 driver as a whole diverges from the recorded baseline (identical / modified /
 AWG-only per function).
@@ -78,9 +89,9 @@ A tag marks a tree that was built and tested as a unit. The order matters,
 because the archive is built from the tagged tree and therefore cannot record
 its own digest:
 
-1. **Green tree.** `make check` on the exact commit that will be tagged; plus
-   `make -s update-manifest`, `make -s check-manifest`, `make -s check-citations`
-   and `build/awg-dev scan`.
+1. **Green tree.** `make check` on the exact commit that will be tagged; in the
+   development repository also `make -s update-manifest`, `make -s check-manifest`,
+   `make -s check-citations` and `build/awg-dev scan`.
 2. **Say what it is.** A `CHANGELOG.md` entry, `docs/RELEASE-NOTES-<tag>.md`, and
    the README/INSTALL pins. Measure the numbers you write: the manifest row count
    (`grep -c '' MANIFEST.sha256`), the parity case count, the golden case count.
@@ -89,8 +100,9 @@ its own digest:
 3. **Tag and push.** `git tag -a <tag> -m "<one line>"` at the release commit;
    `git push origin main` then `git push origin <tag>`.
 4. **Build the archive from the tag.** `make go-build` (the default target is
-   openbsd/amd64) and `tools/create-release-archive.sh <out.tgz> <version> <sha>
-   .` — it refuses a staged tool that is not an OpenBSD ELF. Record the digest.
+   openbsd/amd64) and, in the development repository,
+   `tools/create-release-archive.sh <out.tgz> <version> <sha> .` — it refuses a
+   staged tool that is not an OpenBSD ELF. Record the digest.
 5. **Pin after the tag.** Add the `RELEASE-PINS.md` row and the notes'
    "Acceptance pins" section in the commit *after* the tag, and say so: the row
    cannot be inside the archive it describes.

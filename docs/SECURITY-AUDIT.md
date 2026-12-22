@@ -51,8 +51,9 @@ tests). Register states moved in this cycle:
 runtime not tested), **AWG-037** rejected (scalar/ABI claim; native ABI not
 tested), **AWG-039** fixed-unverified (`su -m`; native `su(1)` not tested),
 **AWG-041** fixed-verified on Linux (in-run takeover refused; native lock
-paths not tested), **AWG-014/029** carried as deferred release blockers
-(installer-txn `b4dc032` DeepSeek-approved; CTO gate not run). The native
+paths not tested). **AWG-014/029** were carried as deferred release blockers at
+that point (installer-txn `b4dc032` DeepSeek-approved; CTO gate not run); both
+are recorded as fixed and rehearsed in Open items below. The native
 install, interop, stress and performance gates remain NOT TESTED for this
 integrated tree.
 
@@ -61,8 +62,9 @@ integrated tree.
 Starting HEAD `dd734427e13e5f75d193ae0f058a42754729fe81`; details and exact gates in
 `docs/ENGINEERING-REPORT.md`. New fixes are **local commits, not deployed/pushed**.
 The historical audit below is retained; its line numbers and “not covered” list
-are not current coverage claims. AWG-014 and AWG-029 remain explicit release
-blockers, not agent-waived risks. Existing AWG.MP#5 VM gates were re-executed;
+are not current coverage claims. AWG-014 and AWG-029 were explicit release
+blockers at that point, not agent-waived risks; both are fixed and rehearsed as
+recorded in Open items below. Existing AWG.MP#5 VM gates were re-executed;
 no new kernel build/boot, official-client interop, full recovery rehearsal, long
 soak, coverage-guided fuzzing or performance result is claimed.
 
@@ -84,8 +86,8 @@ normalises the register's `fixed-verified` and `fixed-unverified` states
 (34 + 0 + 4 + 2 = 40); this table is a verbatim copy of the tally tool output
 (`evidence/e2-docs/r4-parse-register.py`, `evidence/e2-docs/r4-register-tally.txt`).
 The 2026-11-07 pass counted 36 findings; the
-2026-11-10 revalidation above moves AWG-020/037/039/041 and carries
-AWG-014/029 as deferred blockers.
+2026-11-10 revalidation above moved AWG-020/037/039/041 and carried AWG-014/029
+as deferred blockers at that time; both are fixed in Open items below.
 
 ## Register
 
@@ -463,8 +465,9 @@ AWG-014/029 as deferred blockers.
   existing patched file must match exactly. Mixed kernel release is fatal, not a
   warning. Native stale-file rejection and unprivileged patched-ifconfig compilation
   passed; unit tests cover pristine/patched/stale identities. Manifest corrected
-  against signed 8.0 archives (AWG-035). This does not fix writable-tree races AWG-014,
-  full installer transaction safety, or establish ABI support for another release.
+  against signed 8.0 archives (AWG-035). This did not fix writable-tree races
+  AWG-014, which the installer's builder-account and `tree_trust` work fixed
+  separately, and it does not establish ABI support for another release.
 
 ### AWG-024 — `sync-check.py` exits 0 when upstream added or removed functions
 - Severity: low · State: fixed · Confidence: confirmed

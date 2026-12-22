@@ -9,6 +9,9 @@
 # rule above would drop it from a fresh clone and generate-patch.sh would
 # then emit awg-openbsd.patch without the kern_pledge.c hunk (AWG-038).
 !src/kern_pledge.c.orig
+# Y-14: the OpenBSD 8.0 sys/conf/files baseline is tracked source for the
+# generated sys/conf/files unified diff, not a build artifact.
+!src/conf_files.orig
 
 # Misc
 ktrace.out

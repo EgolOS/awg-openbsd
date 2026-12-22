@@ -28,41 +28,97 @@ func CmdPeer(manifestPath, peerName, peerAddress, outdir, seed string) error {
 		outdir = filepath.Dir(filepath.Clean(manifestPath))
 	}
 
-	// Build ParamsArgs from manifest
-	args := &ParamsArgs{
-		Profile:       getString(manifest, "profile"),
-		Name:          getNameFromManifest(manifestPath),
-		Interface:     getString(manifest, "interface"),
-		Port:          getInt(manifest, "listen_port"),
-		Endpoint:      getString(manifest, "endpoint"),
-		PathMTU:       getInt(manifest, "path_mtu"),
-		DualStack:     getBool(manifest, "dual_stack"),
-		Subnet:        getStringSlice(manifest, "subnets"),
-		NAT6:          getString(manifest, "nat6"),
-		DNS:           getStringSlice(manifest, "dns"),
-		NoDNS:         getString(manifest, "dns_mode") == "none",
-		AllowedIPs:    getStringSlice(manifest, "allowed_ips"),
-		Exclude:       getStringSlice(manifest, "excluded"),
-		MTU:           nil,
-		TrailerBudget: TRAILER_BUDGET,
-		NoPSK:         false,
-		Add:           "",
-		Drop:          "",
-		HPK:           false,
-		NoHPK:         false,
-		Seed:          seed,
-		PeerName:      peerName,
-		PeerAddress:   peerAddress,
+	if err := validatePeerName(peerName); err != nil {
+		return err
+	}
+	tunnelName := tunnelNameFromManifest(manifest, manifestPath)
+	if err := validateTunnelName(tunnelName); err != nil {
+		return err
+	}
+	peers := getPeerSlice(manifest)
+	for _, peer := range peers {
+		name, _ := peer["name"].(string)
+		if err := validatePeerName(name); err != nil {
+			return err
+		}
+		if name == peerName {
+			return refuse("peer name %q already exists in the manifest; refusing to overwrite %s", peerName, fmt.Sprintf("%s.%s.conf", tunnelName, peerName))
+		}
+	}
+	clientPath, err := safeOutputPath(outdir, fmt.Sprintf("%s.%s.conf", tunnelName, peerName))
+	if err != nil {
+		return err
+	}
+	if _, statErr := fileSys.Lstat(clientPath); statErr == nil {
+		return refuse("%s already exists — refusing to overwrite", clientPath)
 	}
 
-	// Re-apply recorded field values
+	// Read the server config before building Params: the manifest masks the
+	// HeaderProtectionKey, so the real value has to come from the server file.
+	serverName := fmt.Sprintf("%s.server.conf", tunnelName)
+	serverPath := filepath.Join(outdir, serverName)
+	serverText, err := fileSys.ReadFile(serverPath)
+	if err != nil {
+		return refuse("cannot find the server config %s to extend", serverPath)
+	}
+	cfg, err := awgconf.Parse(string(serverText), serverPath)
+	if err != nil {
+		return refuse("cannot parse server config: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return refuse("invalid server config: %v", err)
+	}
+
+	// Rebuild the interface field set from the manifest's recorded presence
+	// and values, not from the profile defaults: a dropped field must stay
+	// dropped and an explicit value must survive the peer round-trip.
 	recorded := getStringMap(manifest, "fields")
+	fields := make(map[string]string, len(recorded))
 	for k, v := range recorded {
-		if v != SECRET_MARKER {
-			args.Add = addField(args.Add, k)
-			// Set explicit field value from manifest
-			setRecordedField(args, k, v)
+		if k == "HeaderProtectionKey" && (v == SECRET_MARKER || v == "<generated>") {
+			hpk := cfg.Interface.AWG["HeaderProtectionKey"]
+			if hpk == "" {
+				return refuse("manifest records a HeaderProtectionKey but %s has none", serverName)
+			}
+			fields[k] = hpk
+			continue
 		}
+		if v == SECRET_MARKER || v == "<generated>" {
+			return refuse("manifest field %s holds no usable value", k)
+		}
+		fields[k] = v
+	}
+	pskOn := true
+	if serverMap, ok := manifest["server"].(map[string]any); ok {
+		if v, ok := serverMap["preshared_key"].(bool); ok {
+			pskOn = v
+		}
+	}
+
+	// Build ParamsArgs from manifest
+	args := &ParamsArgs{
+		Profile:        getString(manifest, "profile"),
+		Name:           tunnelName,
+		Interface:      getString(manifest, "interface"),
+		Port:           getInt(manifest, "listen_port"),
+		Endpoint:       getString(manifest, "endpoint"),
+		PathMTU:        getInt(manifest, "path_mtu"),
+		DualStack:      getBool(manifest, "dual_stack"),
+		BlockDOT:       getBool(manifest, "block_dot"),
+		Subnet:         getStringSlice(manifest, "subnets"),
+		NAT6:           getString(manifest, "nat6"),
+		DNS:            getStringSlice(manifest, "dns"),
+		NoDNS:          getString(manifest, "dns_mode") == "none",
+		AllowedIPs:     getStringSlice(manifest, "allowed_ips"),
+		Exclude:        getStringSlice(manifest, "excluded"),
+		Keepalive:      getString(manifest, "keepalive"),
+		MTU:            nil,
+		TrailerBudget:  TRAILER_BUDGET,
+		NoPSK:          !pskOn,
+		Seed:           seed,
+		PeerName:       peerName,
+		PeerAddress:    peerAddress,
+		RecordedFields: fields,
 	}
 
 	p, err := NewParams(args)
@@ -93,22 +149,6 @@ func CmdPeer(manifestPath, peerName, peerAddress, outdir, seed string) error {
 		}
 	}
 
-	// Read server config to get existing private key
-	serverName := fmt.Sprintf("%s.server.conf", p.Name)
-	serverPath := filepath.Join(outdir, serverName)
-	serverText, err := fileSys.ReadFile(serverPath)
-	if err != nil {
-		return refuse("cannot find the server config %s to extend", serverPath)
-	}
-
-	cfg, err := awgconf.Parse(string(serverText), serverPath)
-	if err != nil {
-		return refuse("cannot parse server config: %v", err)
-	}
-	if err := cfg.Validate(); err != nil {
-		return refuse("invalid server config: %v", err)
-	}
-
 	source := NewKeySource(seed)
 	if pk := cfg.Interface.PrivateKey; pk != "" {
 		priv, err := ParseKey(pk)
@@ -119,7 +159,6 @@ func CmdPeer(manifestPath, peerName, peerAddress, outdir, seed string) error {
 	}
 
 	// Claim existing peer addresses
-	peers := getPeerSlice(manifest)
 	for _, peer := range peers {
 		addrStr := peer["address"].(string)
 		addr := strings.Split(addrStr, "/")[0]
@@ -136,12 +175,6 @@ func CmdPeer(manifestPath, peerName, peerAddress, outdir, seed string) error {
 	keys, err := BuildKeys(p, source, peerName, peerAddress, len(peers), serverAddr, false)
 	if err != nil {
 		return err
-	}
-
-	// Preserve existing header-protection key from server config
-	if hpk := cfg.Interface.AWG["HeaderProtectionKey"]; hpk != "" && p.is31() {
-		keys["hpk"] = hpk
-		p.Fields["HeaderProtectionKey"] = hpk
 	}
 
 	// Build full peer list with existing peers
@@ -214,12 +247,14 @@ func CmdPeer(manifestPath, peerName, peerAddress, outdir, seed string) error {
 	manifestNew.Files = mergedFiles
 
 	// Write merged manifest
-	manifestBody, err := json.MarshalIndent(manifestNew, "", "  ")
+	manifestBody, err := encodeJSONSorted(manifestNew)
 	if err != nil {
 		return err
 	}
-	manifestBody = append(manifestBody, '\n')
-	written := filepath.Join(outdir, fmt.Sprintf("%s.manifest.json", p.Name))
+	written, err := safeOutputPath(outdir, fmt.Sprintf("%s.manifest.json", p.Name))
+	if err != nil {
+		return err
+	}
 	if err := WritePrivate(written, string(manifestBody), 0o600, true); err != nil {
 		return err
 	}
@@ -229,12 +264,9 @@ func CmdPeer(manifestPath, peerName, peerAddress, outdir, seed string) error {
 		}
 	}
 
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(manifestNew); err != nil {
+	if _, err := os.Stdout.Write(manifestBody); err != nil {
 		return err
 	}
-	fmt.Println()
 	return nil
 }
 
@@ -281,10 +313,20 @@ func getStringMap(m map[string]any, key string) map[string]string {
 	return nil
 }
 
-func getNameFromManifest(manifestPath string) string {
+// tunnelNameFromManifest recovers the full tunnel name (dots included) from
+// the manifest itself: the generated server file name is authoritative, and
+// the manifest file name is the fallback. Splitting at the first dot turned
+// "vpn.prod" into "vpn" and made `peer` look for vpn.server.conf.
+func tunnelNameFromManifest(manifest map[string]any, manifestPath string) string {
+	for _, f := range getFileRecords(manifest) {
+		for _, suffix := range []string{".server.conf", ".server-commands.sh", ".pf.conf"} {
+			if strings.HasSuffix(f.Name, suffix) {
+				return strings.TrimSuffix(f.Name, suffix)
+			}
+		}
+	}
 	base := filepath.Base(manifestPath)
-	base = strings.TrimSuffix(base, ".manifest.json")
-	return strings.Split(base, ".")[0]
+	return strings.TrimSuffix(base, ".manifest.json")
 }
 
 func getPeerSlice(m map[string]any) []map[string]any {

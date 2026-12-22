@@ -18,14 +18,16 @@ Check these first — every one of them has stopped an install:
 | Console, serial, or `vmctl console` access | a kernel you cannot get back to is a reinstall | provider console, or `vmctl console <vm>` |
 | A normal account with working `doas` | the installer runs as root and compiles as an unprivileged account it creates | `doas id` prints `uid=0(root)` |
 | `git` — not part of the OpenBSD base system | to fetch the tree | `doas pkg_add git` |
+| A Go toolchain on the **build host** (Go 1.24 or newer; not needed on the target) | `make go-build` cross-builds the three tools; the target needs neither Go nor Python | `go version` on the host that runs `make go-build` |
 | The three tools built into `build/` (`make go-build`) | `install.sh` installs the Go binaries, and the target has no Go toolchain to build them with | `ls build/awg-quick build/awg-setup build/awg-config-gen` |
 | ~2.2 GB free on the filesystem holding `/usr`, plus the same order on the object filesystem | kernel objects (~700 MB–1 GB) and the KARL relink set (~677 MB), with the previous set kept until the next generation commits | `df -h /usr /usr/obj` |
 | Outbound HTTPS to `cdn.openbsd.org` | the kernel and `ifconfig` sources are fetched and signature-verified from the release | `ftp -o /dev/null -V https://cdn.openbsd.org/pub/OpenBSD/8.0/SHA256.sig` |
 
-## Install
+## Install v0.6.2
 
+The published release is [`v0.6.2`](https://github.com/EgolOS/awg-openbsd/releases/tag/v0.6.2).
 The pinned archives are on the [releases page](https://github.com/EgolOS/awg-openbsd/releases);
-the examples below clone the current tree. `MANIFEST.sha256` in the checkout or
+the examples below clone the release tag. `MANIFEST.sha256` in the checkout or
 in an archive verifies every file it carries.
 
 The three tools are Go binaries from this tree forward: **the build host needs a
@@ -36,7 +38,7 @@ anything, naming `make go-build`.
 
 ```sh
 doas pkg_add git
-git clone https://github.com/EgolOS/awg-openbsd.git
+git clone -b v0.6.2 --depth 1 https://github.com/EgolOS/awg-openbsd.git
 cd awg-openbsd
 sha256 -C MANIFEST.sha256 | grep -c ': OK$'
 make go-build                                 # builds the three tools
@@ -99,8 +101,8 @@ without authentication go through the private advisory in
 
 ```sh
 make go-build       # cross-build the three tools into build/
-make install        # sh install.sh --all
-make manifest       # release metadata for a built kernel
+doas make install   # runs sh install.sh --all; needs root/doas
+# or: doas sh install.sh --all
 ```
 
 ## Documentation

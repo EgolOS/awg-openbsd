@@ -25,12 +25,12 @@ quoted anywhere in these documents were taken in the development repository.
 
    | header lines | file | kind |
    |---|---|---|
-   | 1-2 | `net/if_awg.h` | added (`--- /dev/null`) |
-   | 179-180 | `net/if_awg.c` | added (`--- /dev/null`) |
-   | 4214-4215 | `net/awg_noise.h` | added (`--- /dev/null`) |
-   | 4433-4434 | `net/awg_noise.c` | added (`--- /dev/null`) |
+   | 1-2 | `sys/net/if_awg.h` | added (`--- /dev/null`) |
+   | 179-180 | `sys/net/if_awg.c` | added (`--- /dev/null`) |
+   | 4214-4215 | `sys/net/awg_noise.h` | added (`--- /dev/null`) |
+   | 4433-4434 | `sys/net/awg_noise.c` | added (`--- /dev/null`) |
    | 5842-5843 | `sys/conf/files` | modified (`--- sys/conf/files.orig`) |
-   | 5858-5859 | `sys/kern/kern_pledge.c` | modified |
+   | 5880-5881 | `sys/kern/kern_pledge.c` | modified |
 
    The two base-file hunks are small and structural: `sys/conf/files` gains the
    `awg` pseudo-device and its objects; `sys/kern/kern_pledge.c` gains the
@@ -60,8 +60,10 @@ quoted anywhere in these documents were taken in the development repository.
 
 ## `sbin/awg-quick`
 
-`sbin/awg-quick` is original work written for this tree and licensed ISC (the
-SPDX identifier in its header). It was written from
+`sbin/awg-quick` lives in the private development repository as the Python parity
+oracle — it is not part of the exported public tree — and is original work
+written for this project and licensed ISC (the SPDX identifier in its header).
+It was written from
 [`docs/AWG-QUICK-SPEC.md`](docs/AWG-QUICK-SPEC.md) — the normative contract for
 its behaviour — together with this project's own documentation; it is not a
 port or a paraphrase of the tool it replaces, and no line of the retired bash

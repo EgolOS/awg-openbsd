@@ -388,7 +388,7 @@ void	awg_peer_counters_add(struct awg_peer *, uint64_t, uint64_t);
 
 int	awg_aip_add(struct awg_softc *, struct awg_peer *, struct awg_aip_io *);
 struct awg_peer *
-	awg_aip_lookup(struct art *, void *);
+	awg_aip_lookup(struct awg_softc *, struct art *, void *);
 int	awg_aip_remove(struct awg_softc *, struct awg_peer *,
 	    struct awg_aip_io *);
 
@@ -525,10 +525,10 @@ struct taskq	*awg_crypt_taskq;
 struct if_clone	awg_cloner =
     IF_CLONE_INITIALIZER("awg", awg_clone_create, awg_clone_destroy);
 
-struct awg_peer *
-awg_peer_create(struct awg_softc *sc, uint8_t public[AWG_KEY_SIZE])
+static struct awg_peer *
+awg_peer_create_prealloc(struct awg_softc *sc, uint8_t public[AWG_KEY_SIZE],
+    struct awg_peer *peer)
 {
-	struct awg_peer	*peer;
 	uint64_t	 idx;
 
 	rw_assert_wrlock(&sc->sc_lock);
@@ -536,7 +536,7 @@ awg_peer_create(struct awg_softc *sc, uint8_t public[AWG_KEY_SIZE])
 	if (sc->sc_peer_num >= MAX_PEERS_PER_IFACE)
 		return NULL;
 
-	if ((peer = pool_get(&awg_peer_pool, PR_NOWAIT)) == NULL)
+	if (peer == NULL && (peer = pool_get(&awg_peer_pool, PR_NOWAIT)) == NULL)
 		return NULL;
 
 	peer->p_id = awg_peer_counter++;
@@ -591,6 +591,12 @@ awg_peer_create(struct awg_softc *sc, uint8_t public[AWG_KEY_SIZE])
 
 	AWGPRINTF(LOG_INFO, sc, NULL, "Peer %llu created\n", peer->p_id);
 	return peer;
+}
+
+struct awg_peer *
+awg_peer_create(struct awg_softc *sc, uint8_t public[AWG_KEY_SIZE])
+{
+	return awg_peer_create_prealloc(sc, public, NULL);
 }
 
 struct awg_peer *
@@ -740,12 +746,12 @@ awg_peer_counters_add(struct awg_peer *peer, uint64_t tx, uint64_t rx)
 	mtx_leave(&peer->p_counters_mtx);
 }
 
-int
-awg_aip_add(struct awg_softc *sc, struct awg_peer *peer, struct awg_aip_io *d)
+static int
+awg_aip_add_prealloc(struct awg_softc *sc, struct awg_peer *peer,
+    struct awg_aip_io *d, struct awg_aip *aip)
 {
 	struct art	*root;
 	struct art_node	*node;
-	struct awg_aip	*aip;
 	int		 ret = 0;
 
 	switch (d->a_af) {
@@ -764,7 +770,8 @@ awg_aip_add(struct awg_softc *sc, struct awg_peer *peer, struct awg_aip_io *d)
 	if (d->a_cidr > root->art_alen)
 		return EINVAL;
 
-	if ((aip = pool_get(&awg_aip_pool, PR_NOWAIT|PR_ZERO)) == NULL)
+	if (aip == NULL &&
+	    (aip = pool_get(&awg_aip_pool, PR_NOWAIT|PR_ZERO)) == NULL)
 		return ENOBUFS;
 
 	art_node_init(&aip->a_node, &d->a_addr.addr_bytes, d->a_cidr);
@@ -790,16 +797,32 @@ awg_aip_add(struct awg_softc *sc, struct awg_peer *peer, struct awg_aip_io *d)
 	return ret;
 }
 
+int
+awg_aip_add(struct awg_softc *sc, struct awg_peer *peer, struct awg_aip_io *d)
+{
+	return awg_aip_add_prealloc(sc, peer, d, NULL);
+}
+
 struct awg_peer *
-awg_aip_lookup(struct art *root, void *addr)
+awg_aip_lookup(struct awg_softc *sc, struct art *root, void *addr)
 {
 	struct art_node	*node;
+	struct awg_peer	*peer = NULL;
 
+	/*
+	 * Readers must hold sc_aip_lock across the node lookup AND the
+	 * a_peer dereference: awg_aip_remove() frees the node immediately
+	 * after art_delete() under the write side of the same lock, and
+	 * SMR alone has no grace period here.
+	 */
+	rw_enter_read(&sc->sc_aip_lock);
 	smr_read_enter();
 	node = art_match(root, addr);
 	smr_read_leave();
-
-	return node == NULL ? NULL : ((struct awg_aip *) node)->a_peer;
+	if (node != NULL)
+		peer = ((struct awg_aip *) node)->a_peer;
+	rw_exit_read(&sc->sc_aip_lock);
+	return peer;
 }
 
 int
@@ -915,8 +938,9 @@ awg_socket_close(struct socket **so)
 	*so = NULL;
 }
 
-int
-awg_bind(struct awg_softc *sc, in_port_t *portp, int *rtablep)
+static int
+awg_bind_prepare(struct awg_softc *sc, in_port_t *portp, int *rtablep,
+    struct socket **so4p, struct socket **so6p)
 {
 	int		 ret = 0, rtable;
 	in_port_t	 port;
@@ -926,6 +950,8 @@ awg_bind(struct awg_softc *sc, in_port_t *portp, int *rtablep)
 	int		 retries = 0;
 retry:
 #endif
+	*so4p = NULL;
+	*so6p = NULL;
 	port = *portp;
 	rtable = *rtablep;
 	if ((ret = awg_socket_open(&so4, AF_INET, &port, &rtable, sc)) != 0)
@@ -938,7 +964,19 @@ retry:
 			goto retry;
 		return ret;
 	}
+	*so6p = so6;
 #endif
+	*so4p = so4;
+	*portp = port;
+	*rtablep = rtable;
+	return 0;
+}
+
+static void
+awg_bind_commit(struct awg_softc *sc, struct socket *so4,
+    struct socket *so6)
+{
+	(void)so6;
 
 	rw_enter_write(&sc->sc_so_lock);
 	awg_socket_close(&sc->sc_so4);
@@ -948,9 +986,17 @@ retry:
 	sc->sc_so6 = so6;
 #endif
 	rw_exit_write(&sc->sc_so_lock);
+}
 
-	*portp = port;
-	*rtablep = rtable;
+int
+awg_bind(struct awg_softc *sc, in_port_t *portp, int *rtablep)
+{
+	struct socket *so4, *so6;
+	int ret;
+
+	if ((ret = awg_bind_prepare(sc, portp, rtablep, &so4, &so6)) != 0)
+		return ret;
+	awg_bind_commit(sc, so4, so6);
 	return 0;
 }
 
@@ -2457,7 +2503,7 @@ awg_decap(struct awg_softc *sc, struct mbuf *m)
 		if (len >= sizeof(struct ip) && len < m->m_pkthdr.len)
 			m_adj(m, len - m->m_pkthdr.len);
 
-		allowed_peer = awg_aip_lookup(sc->sc_aip4, &ip->ip_src);
+		allowed_peer = awg_aip_lookup(sc, sc->sc_aip4, &ip->ip_src);
 #ifdef INET6
 	} else if (m->m_pkthdr.len >= sizeof(struct ip6_hdr) &&
 	    (ip6->ip6_vfc & IPV6_VERSION_MASK) == IPV6_VERSION) {
@@ -2467,7 +2513,7 @@ awg_decap(struct awg_softc *sc, struct mbuf *m)
 		if (len < m->m_pkthdr.len)
 			m_adj(m, len - m->m_pkthdr.len);
 
-		allowed_peer = awg_aip_lookup(sc->sc_aip6, &ip6->ip6_src);
+		allowed_peer = awg_aip_lookup(sc, sc->sc_aip6, &ip6->ip6_src);
 #endif
 	} else {
 		AWGPRINTF(LOG_WARNING, sc, &peer->p_endpoint_mtx, "Packet "
@@ -2731,17 +2777,20 @@ awg_index_set(void *_sc, struct awg_noise_remote *remote)
 	uint32_t	 key;
 
 	/*
-	 * We can modify this without a lock as awg_index_set, awg_index_drop are
-	 * guaranteed to be serialised (per remote).
+	 * The freelist head is shared with awg_index_drop(), which is also
+	 * reached from the decrypt path (r_keypair_mtx only, without
+	 * r_handshake_lock).  Protect the pop together with the hash insert
+	 * under sc_index_mtx.
 	 */
 	peer = CONTAINER_OF(remote, struct awg_peer, p_remote);
+
+	mtx_enter(&sc->sc_index_mtx);
 	index = SLIST_FIRST(&peer->p_unused_index);
 	KASSERT(index != NULL);
 	SLIST_REMOVE_HEAD(&peer->p_unused_index, i_unused_entry);
 
 	index->i_value = remote;
 
-	mtx_enter(&sc->sc_index_mtx);
 assign_id:
 	key = index->i_key = arc4random();
 	key &= sc->sc_index_mask;
@@ -2751,10 +2800,10 @@ assign_id:
 
 	LIST_INSERT_HEAD(&sc->sc_index[key], index, i_entry);
 
+	key = index->i_key;
 	mtx_leave(&sc->sc_index_mtx);
 
-	/* Likewise, no need to lock for index here. */
-	return index->i_key;
+	return key;
 }
 
 struct awg_noise_remote *
@@ -2788,21 +2837,18 @@ awg_index_drop(void *_sc, uint32_t key0)
 	LIST_FOREACH(iter, &sc->sc_index[key], i_entry)
 		if (iter->i_key == key0) {
 			LIST_REMOVE(iter, i_entry);
+			/*
+			 * The key may already be gone (a second free path for
+			 * the same keypair).  A double drop must be a no-op,
+			 * not a NULL dereference.
+			 */
+			peer = CONTAINER_OF(iter->i_value,
+			    struct awg_peer, p_remote);
+			SLIST_INSERT_HEAD(&peer->p_unused_index, iter,
+			    i_unused_entry);
 			break;
 		}
 	mtx_leave(&sc->sc_index_mtx);
-
-	/*
-	 * The key may already be gone (a second free path for the same
-	 * keypair). A double drop must be a no-op, not a NULL dereference:
-	 * KASSERT() after the dereference cannot save the kernel here.
-	 */
-	if (iter == NULL)
-		return;
-
-	/* We expect a peer */
-	peer = CONTAINER_OF(iter->i_value, struct awg_peer, p_remote);
-	SLIST_INSERT_HEAD(&peer->p_unused_index, iter, i_unused_entry);
 }
 
 /*
@@ -3032,11 +3078,11 @@ awg_output(struct ifnet *ifp, struct mbuf *m, struct sockaddr *sa,
 
 	m->m_pkthdr.ph_family = sa->sa_family;
 	if (sa->sa_family == AF_INET) {
-		peer = awg_aip_lookup(sc->sc_aip4,
+		peer = awg_aip_lookup(sc, sc->sc_aip4,
 		    &mtod(m, struct ip *)->ip_dst);
 #ifdef INET6
 	} else if (sa->sa_family == AF_INET6) {
-		peer = awg_aip_lookup(sc->sc_aip6,
+		peer = awg_aip_lookup(sc, sc->sc_aip6,
 		    &mtod(m, struct ip6_hdr *)->ip6_dst);
 #endif
 	} else {
@@ -3185,6 +3231,7 @@ awg_ioctl_check(struct awg_softc *sc, struct awg_interface_io *io)
 	    AWG_INTERFACE_HAS_KEEPALIVE_TIMEOUT |
 	    AWG_INTERFACE_HAS_REKEY_TIMEOUT)) {
 		struct awg_range rj, ka, rt;
+		uint32_t reject;
 		int margin;
 
 		rj = (f & AWG_INTERFACE_HAS_REJECT_AFTER_TIME) ?
@@ -3193,13 +3240,19 @@ awg_ioctl_check(struct awg_softc *sc, struct awg_interface_io *io)
 		    io->i_keepalive_timeout : sc->sc_awg_keepalive_timeout;
 		rt = (f & AWG_INTERFACE_HAS_REKEY_TIMEOUT) ?
 		    io->i_rekey_timeout : sc->sc_awg_rekey_timeout;
-		if (!awg_range_is_zero(rj)) {
-			margin = (awg_range_is_zero(ka) ? KEEPALIVE_TIMEOUT :
-			    ka.r_lo) + (awg_range_is_zero(rt) ? REKEY_TIMEOUT :
-			    rt.r_lo);
-			if (rj.r_lo <= margin)
-				return EINVAL;
-		}
+		/*
+		 * A zero range is the unset sentinel and means the WireGuard
+		 * default at runtime (REJECT_AFTER_TIME, KEEPALIVE_TIMEOUT,
+		 * REKEY_TIMEOUT).  Compare the effective values, not the raw
+		 * stored ones: "reject unset + keepalive/rekey large" must
+		 * still fail with the same default reject the runtime uses.
+		 */
+		reject = awg_range_is_zero(rj) ? REJECT_AFTER_TIME : rj.r_lo;
+		margin = (awg_range_is_zero(ka) ? KEEPALIVE_TIMEOUT :
+		    ka.r_lo) + (awg_range_is_zero(rt) ? REKEY_TIMEOUT :
+		    rt.r_lo);
+		if (reject <= (uint32_t)margin)
+			return EINVAL;
 	}
 	if (f & AWG_INTERFACE_HAS_HPK) {
 		for (has_hpk = 0, i = 0; i < AWG_HPK_LEN; i++)
@@ -3261,29 +3314,85 @@ awg_reset_3_1(struct awg_softc *sc, struct awg_ispec old[AWG_ISPEC_COUNT])
 	}
 }
 
+struct awg_staged_aip {
+	struct awg_aip_io	 aio;
+	struct awg_aip		*pre;	/* preallocated from awg_aip_pool */
+};
+
+struct awg_staged_peer {
+	struct awg_peer_io	*pio;	/* variable tail p_aips[]; heap copy */
+	struct awg_staged_aip	*aips;
+	size_t			 n_aips;
+	struct awg_peer		*pre_peer; /* preallocated if create is possible */
+	TAILQ_ENTRY(awg_staged_peer) entry;
+};
+TAILQ_HEAD(awg_staged_peer_head, awg_staged_peer);
+
+static void
+awg_staged_peer_free(struct awg_staged_peer_head *head)
+{
+	struct awg_staged_peer	*sp;
+	size_t			 i;
+
+	while ((sp = TAILQ_FIRST(head)) != NULL) {
+		TAILQ_REMOVE(head, sp, entry);
+		if (sp->aips != NULL) {
+			for (i = 0; i < sp->n_aips; i++) {
+				if (sp->aips[i].pre != NULL)
+					pool_put(&awg_aip_pool,
+					    sp->aips[i].pre);
+				explicit_bzero(&sp->aips[i].aio,
+				    sizeof(sp->aips[i].aio));
+			}
+			free(sp->aips, M_TEMP,
+			    sp->n_aips * sizeof(*sp->aips));
+		}
+		if (sp->pre_peer != NULL)
+			pool_put(&awg_peer_pool, sp->pre_peer);
+		if (sp->pio != NULL) {
+			explicit_bzero(sp->pio, sizeof(*sp->pio));
+			free(sp->pio, M_TEMP, sizeof(*sp->pio));
+		}
+		explicit_bzero(sp, sizeof(*sp));
+		free(sp, M_TEMP, sizeof(*sp));
+	}
+}
+
 int
 awg_ioctl_set(struct awg_softc *sc, struct awg_data_io *data)
 {
 	struct awg_interface_io	*iface_p, iface_o;
-	struct awg_peer_io	*peer_p, peer_o;
-	struct awg_aip_io	*aip_p, aip_o;
+	struct awg_peer_io	*peer_p;
+	struct awg_aip_io	*aip_p;
 
 	struct awg_peer		*peer, *tpeer;
 	struct awg_aip		*aip, *taip;
+	struct awg_staged_peer_head staged;
+	struct awg_staged_peer	*sp;
+	struct awg_peer_io	*pio;
+	struct socket		*new_so4 = NULL, *new_so6 = NULL;
 
 	in_port_t		 port;
 	int			 rtable;
 
 	uint8_t			 public[AWG_KEY_SIZE], private[AWG_KEY_SIZE];
+	uint8_t			 local_public[AWG_KEY_SIZE];
 	struct awg_ispec	 ispec[AWG_ISPEC_COUNT];
 	char			*ispec_buf = NULL;
-	size_t			 i, j;
+	size_t			 i, j, n_new_peers = 0;
 	int			 ret, has_identity, legacy;
+	int			 update_private = 0, have_new_public = 0;
+	int			 have_local_public = 0;
+	int			 rebind = 0, bound_new = 0;
 
 	if ((ret = suser(curproc)) != 0)
 		return ret;
 
 	bzero(ispec, sizeof(ispec));
+	bzero(public, sizeof(public));
+	bzero(private, sizeof(private));
+	bzero(local_public, sizeof(local_public));
+	TAILQ_INIT(&staged);
 	rw_enter_write(&sc->sc_lock);
 
 	iface_p = data->awgd_interface;
@@ -3308,28 +3417,152 @@ awg_ioctl_set(struct awg_softc *sc, struct awg_data_io *data)
 			goto error;
 	}
 
-	if (iface_o.i_flags & AWG_INTERFACE_REPLACE_PEERS)
-		TAILQ_FOREACH_SAFE(peer, &sc->sc_peer_seq, p_seq_entry, tpeer)
-			awg_peer_destroy(peer);
-
+	/*
+	 * Effective local public key for this transaction. The private key
+	 * is not committed until the end, but peer records whose public key
+	 * equals the new local key are skipped exactly as if it already were.
+	 */
 	if (iface_o.i_flags & AWG_INTERFACE_HAS_PRIVATE &&
 	    (awg_noise_local_keys(&sc->sc_local, NULL, private) ||
 	     timingsafe_bcmp(private, iface_o.i_private, AWG_KEY_SIZE))) {
+		update_private = 1;
 		if (curve25519_generate_public(public, iface_o.i_private)) {
-			if ((peer = awg_peer_lookup(sc, public)) != NULL)
-				awg_peer_destroy(peer);
+			memcpy(local_public, public, AWG_KEY_SIZE);
+			have_local_public = 1;
+			have_new_public = 1;
 		}
-		awg_noise_local_lock_identity(&sc->sc_local);
-		has_identity = awg_noise_local_set_private(&sc->sc_local,
-						       iface_o.i_private);
-		TAILQ_FOREACH(peer, &sc->sc_peer_seq, p_seq_entry) {
-			awg_noise_remote_precompute(&peer->p_remote);
-			awg_timers_event_reset_handshake_last_sent(&peer->p_timers);
-			awg_noise_remote_expire_current(&peer->p_remote);
+	} else if (awg_noise_local_keys(&sc->sc_local, local_public,
+	    NULL) == 0)
+		have_local_public = 1;
+
+	/*
+	 * Phase 1: copy and validate every peer and allowed-IP record into
+	 * kernel staging memory. Nothing visible changes here, so any
+	 * copyin/validation error returns with the interface untouched.
+	 * Allocations that the commit phase will need are made now too.
+	 */
+	peer_p = &iface_p->i_peers[0];
+	for (i = 0; i < iface_o.i_peers_count; i++) {
+		if ((sp = malloc(sizeof(*sp), M_TEMP, M_WAITOK)) == NULL) {
+			ret = ENOMEM;
+			goto error;
 		}
-		cookie_checker_update(&sc->sc_cookie,
-				      has_identity == 0 ? public : NULL);
-		awg_noise_local_unlock_identity(&sc->sc_local);
+		bzero(sp, sizeof(*sp));
+		TAILQ_INSERT_TAIL(&staged, sp, entry);
+		if ((sp->pio = malloc(sizeof(*sp->pio), M_TEMP,
+		    M_WAITOK)) == NULL) {
+			ret = ENOMEM;
+			goto error;
+		}
+		bzero(sp->pio, sizeof(*sp->pio));
+		pio = sp->pio;
+
+		if ((ret = copyin(peer_p, pio, sizeof(*pio))) != 0)
+			goto error;
+
+		/* Peer must have public key */
+		if (!(pio->p_flags & AWG_PEER_HAS_PUBLIC)) {
+			peer_p = (struct awg_peer_io *)
+			    &peer_p->p_aips[pio->p_aips_count];
+			continue;
+		}
+
+		/* PersistentKeepalive ranges are AmneziaWG 3.1 */
+		if (pio->p_flags & AWG_PEER_HAS_PKA &&
+		    pio->p_pka_hi != 0 && (pio->p_pka_hi < pio->p_pka ||
+		    (legacy && pio->p_pka_hi != pio->p_pka))) {
+			ret = EINVAL;
+			goto error;
+		}
+
+		/* 0 = latest protocol, 1 = this protocol */
+		if (pio->p_protocol_version != 0 &&
+		    pio->p_protocol_version > 1) {
+			ret = EPFNOSUPPORT;
+			goto error;
+		}
+
+		/* A peer matching the local public key is skipped whole. */
+		if (have_local_public &&
+		    bcmp(local_public, pio->p_public, AWG_KEY_SIZE) == 0) {
+			peer_p = (struct awg_peer_io *)
+			    &peer_p->p_aips[pio->p_aips_count];
+			continue;
+		}
+
+		if (!(pio->p_flags & AWG_PEER_REMOVE)) {
+			if (pio->p_aips_count > (size_t)-1 /
+			    sizeof(struct awg_staged_aip)) {
+				ret = EINVAL;
+				goto error;
+			}
+			sp->n_aips = pio->p_aips_count;
+			if (sp->n_aips != 0) {
+				sp->aips = malloc(sp->n_aips *
+				    sizeof(*sp->aips), M_TEMP, M_WAITOK);
+				if (sp->aips == NULL) {
+					ret = ENOMEM;
+					goto error;
+				}
+				bzero(sp->aips, sp->n_aips *
+				    sizeof(*sp->aips));
+			}
+			aip_p = &peer_p->p_aips[0];
+			for (j = 0; j < sp->n_aips; j++) {
+				struct awg_aip_io *aio = &sp->aips[j].aio;
+				struct art *root;
+
+				if ((ret = copyin(aip_p, aio,
+				    sizeof(*aio))) != 0)
+					goto error;
+				switch (aio->a_af) {
+				case AF_INET:
+					root = sc->sc_aip4;
+					break;
+#ifdef INET6
+				case AF_INET6:
+					root = sc->sc_aip6;
+					break;
+#endif
+				default:
+					ret = EAFNOSUPPORT;
+					goto error;
+				}
+				if (aio->a_cidr > root->art_alen) {
+					ret = EINVAL;
+					goto error;
+				}
+				if ((sp->aips[j].pre = pool_get(&awg_aip_pool,
+				    PR_NOWAIT|PR_ZERO)) == NULL) {
+					ret = ENOBUFS;
+					goto error;
+				}
+				aip_p++;
+			}
+		}
+
+		if (!(pio->p_flags & (AWG_PEER_REMOVE|AWG_PEER_UPDATE))) {
+			if ((sp->pre_peer = pool_get(&awg_peer_pool,
+			    PR_NOWAIT)) == NULL) {
+				ret = ENOMEM;
+				goto error;
+			}
+			n_new_peers++;
+		}
+
+		peer_p = (struct awg_peer_io *)
+		    &peer_p->p_aips[pio->p_aips_count];
+	}
+
+	if (iface_o.i_flags & AWG_INTERFACE_REPLACE_PEERS) {
+		if (n_new_peers > MAX_PEERS_PER_IFACE) {
+			ret = ENOMEM;
+			goto error;
+		}
+	} else if ((uint64_t)sc->sc_peer_num + n_new_peers >
+	    MAX_PEERS_PER_IFACE) {
+		ret = ENOMEM;
+		goto error;
 	}
 
 	if (iface_o.i_flags & AWG_INTERFACE_HAS_PORT)
@@ -3343,104 +3576,99 @@ awg_ioctl_set(struct awg_softc *sc, struct awg_data_io *data)
 		rtable = sc->sc_udp_rtable;
 
 	if (port != sc->sc_udp_port || rtable != sc->sc_udp_rtable) {
-		TAILQ_FOREACH(peer, &sc->sc_peer_seq, p_seq_entry)
-			awg_peer_clear_src(peer);
-
-		if (sc->sc_if.if_flags & IFF_RUNNING)
-			if ((ret = awg_bind(sc, &port, &rtable)) != 0)
+		rebind = 1;
+		if (sc->sc_if.if_flags & IFF_RUNNING) {
+			if ((ret = awg_bind_prepare(sc, &port, &rtable,
+			    &new_so4, &new_so6)) != 0)
 				goto error;
-
-		sc->sc_udp_port = port;
-		sc->sc_udp_rtable = rtable;
+			bound_new = 1;
+		}
 	}
 
-	peer_p = &iface_p->i_peers[0];
-	for (i = 0; i < iface_o.i_peers_count; i++) {
-		if ((ret = copyin(peer_p, &peer_o, sizeof(peer_o))) != 0)
-			goto error;
+	/*
+	 * Phase 2: commit. All fallible copies, validation and socket
+	 * binding above have succeeded, and every peer/aip allocation the
+	 * commit needs is already reserved; what remains only updates
+	 * in-memory state.
+	 */
+	if (iface_o.i_flags & AWG_INTERFACE_REPLACE_PEERS)
+		TAILQ_FOREACH_SAFE(peer, &sc->sc_peer_seq, p_seq_entry, tpeer)
+			awg_peer_destroy(peer);
 
-		/* Peer must have public key */
-		if (!(peer_o.p_flags & AWG_PEER_HAS_PUBLIC))
-			goto next_peer;
-
-		/* PersistentKeepalive ranges are AmneziaWG 3.1 */
-		if (peer_o.p_flags & AWG_PEER_HAS_PKA &&
-		    peer_o.p_pka_hi != 0 && (peer_o.p_pka_hi < peer_o.p_pka ||
-		    (legacy && peer_o.p_pka_hi != peer_o.p_pka))) {
-			ret = EINVAL;
-			goto error;
+	if (update_private) {
+		if (have_new_public &&
+		    (peer = awg_peer_lookup(sc, public)) != NULL)
+			awg_peer_destroy(peer);
+		awg_noise_local_lock_identity(&sc->sc_local);
+		has_identity = awg_noise_local_set_private(&sc->sc_local,
+						       iface_o.i_private);
+		TAILQ_FOREACH(peer, &sc->sc_peer_seq, p_seq_entry) {
+			awg_noise_remote_precompute(&peer->p_remote);
+			awg_timers_event_reset_handshake_last_sent(&peer->p_timers);
+			awg_noise_remote_expire_current(&peer->p_remote);
 		}
+		cookie_checker_update(&sc->sc_cookie,
+				      has_identity == 0 ? public : NULL);
+		awg_noise_local_unlock_identity(&sc->sc_local);
+	}
 
-		/* 0 = latest protocol, 1 = this protocol */
-		if (peer_o.p_protocol_version != 0) {
-			if (peer_o.p_protocol_version > 1) {
-				ret = EPFNOSUPPORT;
-				goto error;
-			}
-		}
-
-		/* Get local public and check that peer key doesn't match */
-		if (awg_noise_local_keys(&sc->sc_local, public, NULL) == 0 &&
-		    bcmp(public, peer_o.p_public, AWG_KEY_SIZE) == 0)
-			goto next_peer;
+	TAILQ_FOREACH(sp, &staged, entry) {
+		pio = sp->pio;
+		if (!(pio->p_flags & AWG_PEER_HAS_PUBLIC))
+			continue;
+		if (have_local_public &&
+		    bcmp(local_public, pio->p_public, AWG_KEY_SIZE) == 0)
+			continue;
 
 		/* Lookup peer, or create if it doesn't exist */
-		if ((peer = awg_peer_lookup(sc, peer_o.p_public)) == NULL) {
+		if ((peer = awg_peer_lookup(sc, pio->p_public)) == NULL) {
 			/* If we want to delete, no need creating a new one.
 			 * Also, don't create a new one if we only want to
 			 * update. */
-			if (peer_o.p_flags & (AWG_PEER_REMOVE|AWG_PEER_UPDATE))
-				goto next_peer;
+			if (pio->p_flags & (AWG_PEER_REMOVE|AWG_PEER_UPDATE))
+				continue;
 
-			if ((peer = awg_peer_create(sc,
-			    peer_o.p_public)) == NULL) {
+			if (sp->pre_peer == NULL ||
+			    (peer = awg_peer_create_prealloc(sc,
+			    pio->p_public, sp->pre_peer)) == NULL) {
 				ret = ENOMEM;
 				goto error;
 			}
+			sp->pre_peer = NULL;
 		}
 
 		/* Remove peer and continue if specified */
-		if (peer_o.p_flags & AWG_PEER_REMOVE) {
+		if (pio->p_flags & AWG_PEER_REMOVE) {
 			awg_peer_destroy(peer);
-			goto next_peer;
+			continue;
 		}
 
-		if (peer_o.p_flags & AWG_PEER_HAS_ENDPOINT)
-			awg_peer_set_sockaddr(peer, &peer_o.p_sa);
+		if (pio->p_flags & AWG_PEER_HAS_ENDPOINT)
+			awg_peer_set_sockaddr(peer, &pio->p_sa);
 
-		if (peer_o.p_flags & AWG_PEER_HAS_PSK)
-			awg_noise_remote_set_psk(&peer->p_remote, peer_o.p_psk);
+		if (pio->p_flags & AWG_PEER_HAS_PSK)
+			awg_noise_remote_set_psk(&peer->p_remote, pio->p_psk);
 
-		if (peer_o.p_flags & AWG_PEER_HAS_PKA)
+		if (pio->p_flags & AWG_PEER_HAS_PKA)
 			awg_timers_set_persistent_keepalive(&peer->p_timers,
-			    peer_o.p_pka, peer_o.p_pka_hi);
+			    pio->p_pka, pio->p_pka_hi);
 
-		if (peer_o.p_flags & AWG_PEER_REPLACE_AIPS) {
+		if (pio->p_flags & AWG_PEER_REPLACE_AIPS) {
 			LIST_FOREACH_SAFE(aip, &peer->p_aip, a_entry, taip) {
 				awg_aip_remove(sc, peer, &aip->a_data);
 			}
 		}
 
-		if (peer_o.p_flags & AWG_PEER_SET_DESCRIPTION)
-			strlcpy(peer->p_description, peer_o.p_description,
+		if (pio->p_flags & AWG_PEER_SET_DESCRIPTION)
+			strlcpy(peer->p_description, pio->p_description,
 			    IFDESCRSIZE);
 
-		aip_p = &peer_p->p_aips[0];
-		for (j = 0; j < peer_o.p_aips_count; j++) {
-			if ((ret = copyin(aip_p, &aip_o, sizeof(aip_o))) != 0)
+		for (j = 0; j < sp->n_aips; j++) {
+			if ((ret = awg_aip_add_prealloc(sc, peer,
+			    &sp->aips[j].aio, sp->aips[j].pre)) != 0)
 				goto error;
-			ret = awg_aip_add(sc, peer, &aip_o);
-			if (ret != 0)
-				goto error;
-			aip_p++;
+			sp->aips[j].pre = NULL;
 		}
-
-		peer_p = (struct awg_peer_io *)aip_p;
-		continue;
-next_peer:
-		aip_p = &peer_p->p_aips[0];
-		aip_p += peer_o.p_aips_count;
-		peer_p = (struct awg_peer_io *)aip_p;
 	}
 
 	/* AmneziaWG obfuscation parameters, validated by awg_ioctl_check */
@@ -3530,17 +3758,33 @@ next_peer:
 		ispec[i] = tmp;	/* freed below */
 	}
 
+	if (rebind) {
+		TAILQ_FOREACH(peer, &sc->sc_peer_seq, p_seq_entry)
+			awg_peer_clear_src(peer);
+		if (bound_new) {
+			awg_bind_commit(sc, new_so4, new_so6);
+			new_so4 = new_so6 = NULL;
+			bound_new = 0;
+		}
+		sc->sc_udp_port = port;
+		sc->sc_udp_rtable = rtable;
+	}
+
 error:
+	if (new_so4 != NULL)
+		awg_socket_close(&new_so4);
+	if (new_so6 != NULL)
+		awg_socket_close(&new_so6);
+	awg_staged_peer_free(&staged);
 	rw_exit_write(&sc->sc_lock);
 	for (i = 0; i < AWG_ISPEC_COUNT; i++)
 		awg_ispec_free(&ispec[i]);
 	if (ispec_buf != NULL)
 		free(ispec_buf, M_TEMP, AWG_ISPEC_MAXLEN);
 	explicit_bzero(&iface_o, sizeof(iface_o));
-	explicit_bzero(&peer_o, sizeof(peer_o));
-	explicit_bzero(&aip_o, sizeof(aip_o));
 	explicit_bzero(public, sizeof(public));
 	explicit_bzero(private, sizeof(private));
+	explicit_bzero(local_public, sizeof(local_public));
 	return ret;
 }
 

@@ -14,7 +14,7 @@ as a trigger, a reproduction recipe or an internal mechanism.
 
 | Handle | Revision | Standing |
 |---|---|---|
-| Published release | tag `v0.6.3`, release commit recorded in [`RELEASE-PINS.md`](RELEASE-PINS.md), `main` (plus post-tag doc/pin commits) | the latest stable tree; **open** below means open here |
+| Published release | tag `v0.6.3`, release commit `448a949`, `main` (plus post-tag doc/pin commits) | the latest stable tree; **open** below means open here |
 | `v0.6.2.1` line | tag `v0.6.2.1`, commit `fb9e4d9` | the previous published release; its fixes are carried forward in `v0.6.3` |
 | `v0.6.2` line | tag `v0.6.2`, commit `944e930` | the earlier published release; its fixes are carried forward in `v0.6.2.1` and `v0.6.3` |
 | `v0.6.1` line | tag `v0.6.1`, commit `817bddc` | the earlier published release; its fixes are carried forward in `v0.6.2`, `v0.6.2.1` and `v0.6.3` |

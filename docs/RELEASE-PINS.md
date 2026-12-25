@@ -6,7 +6,7 @@ rewritten (corrections go in the next release's notes). `docs/RELEASE-NOTES-<tag
 
 | tag | release commit | tree | archive sha256 (and byte size) | source pin | evidence directory |
 |---|---|---|---|---|---|
-| v0.6.3 | pending (recorded by the post-tag pin commit) | pending (recorded by the post-tag pin commit) | pending (recorded by the post-tag pin commit) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.3/PIN.txt (not shipped) |
+| v0.6.3 | 448a949329408d24523eede872ee4074036c73f0 | 4a4b382cb24afa9ed796c48068189bb22334f1c6 | 3d48d99e8c4443341d381b240292c66a730cc4ed0a8a00c188ef5a0c8cdc8499 (6567420 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.3/PIN.txt (not shipped) |
 | v0.6.2.1 | fb9e4d912914ec39c51710dd307593d7d90ad40d | 71e4223eeafd8e107a537cc56c0a10da4d7f71ec | 646aae2c9f586355342edc52607e17949ce690d60c886befc00db8495e8b08da (6558155 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.2.1/PIN.txt (not shipped) |
 | v0.6.2 | 944e930d6d567cef976ea12687d008aae9ed670e | 1e05124490a372e58faa7c18e3d9f44d95ad3b46 | 0bb4048e90db3f264f799880feedd1e98f0e257102577792eff13b96a900b005 (5061218 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.2/PIN.txt (not shipped) |
 | v0.6.1 | 817bddc2f4e8160bc168aed3883b48ea5048b431 | 225870556b6c29f98247fea6a713225ef7c45217 | bc0f8cbfc524fe31d733b607fece6f738f94380ee213e91351683725d8e2cd9c (4978603 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.1/PIN.txt (not shipped) |

@@ -78,12 +78,18 @@ pins the development CI toolchain, and corrects the security documentation.
 
 ## Acceptance pins
 
-Recorded by the post-tag pin commit in [`RELEASE-PINS.md`](RELEASE-PINS.md);
-the archive is built from the tagged tree and cannot describe itself.
-
-- **Tag:** `v0.6.3` → pending.
-- **Archive:** pending.
-- **Manifest:** `MANIFEST.sha256` lists the source rows of the exported tree.
+- **Tag:** `v0.6.3` → commit `448a949329408d24523eede872ee4074036c73f0`, tree
+  `4a4b382cb24afa9ed796c48068189bb22334f1c6`.
+- **Archive:** sha256
+  `3d48d99e8c4443341d381b240292c66a730cc4ed0a8a00c188ef5a0c8cdc8499`
+  (6 567 420 bytes), built from the tagged tree by
+  `tools/create-release-archive.sh`; every staged tool reports
+  `ELF 64-bit LSB executable, x86-64, version 1 (OpenBSD)`.
+- **Manifest:** `MANIFEST.sha256` inside it lists 103 files (the 100 source rows
+  at the tag plus the three `build/` binaries).
+- **Recorded in:** [`RELEASE-PINS.md`](RELEASE-PINS.md), by the commit after the
+  tag — the archive is built from the tagged tree, so the row cannot be inside
+  the archive it describes.
 
 ## Install
 

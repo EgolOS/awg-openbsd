@@ -47,8 +47,11 @@ public tree.
   transaction or any other shipped tool. The limits and not-run items in
   [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md) still stand.
 - The native PF-blocked run observed the connection-failure class; the
-  2-second deadline path is covered by the adapter unit test, not by a native
-  timeout measurement.
+  2-second deadline path is covered by the adapter unit test. A post-release
+  follow-up on the same guest measured the timeout natively too: a local
+  TCP/443 listener that accepts but never answers TLS gave exit 2,
+  `failed (request timed out after 2s)` in `time` real 2.52 s, with the
+  state root absent (`evidence/2026-12-22-ki25-native/REPORT.md` §4).
 - No upstream OpenBSD report is part of this release; the 8.0 driver
   divergence remains documented in [`UPSTREAM-TRACKING.md`](UPSTREAM-TRACKING.md).
 

@@ -19,7 +19,7 @@ What the driver does **not** protect against:
 - **A peer with a valid session key** can influence padding sizes (see below).
   Treat peer keys as trusted input.
 - **Anyone who can write the interface configuration** (`doas ifconfig`,
-  root-owned `/etc/amnezia/*.conf`) can influence allocation sizes. Every
+  root-owned `/etc/amnezia/amneziawg/*.conf`) can influence allocation sizes. Every
   config value is now validated, but a hostile root is out of scope.
 - **`DisableCookies = on` removes the pre-handshake gate.** With cookies
   enabled, a sender must answer a cookie challenge and is rate limited per
@@ -50,6 +50,33 @@ independent console access, a verified recovery pair and the rehearsals listed
 in [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md) and
 [`docs/RUNBOOK-sysupgrade.md`](docs/RUNBOOK-sysupgrade.md). GitHub CI uses
 hosted checks only, not a privileged runner.
+
+## The builder account is a root-code supplier
+
+AWG-014's remediation splits the installer: root fetches, verifies, backs up
+and publishes, and an unprivileged account (`_awgbuild` by default) compiles.
+That limits what a writable *source tree* can make root do, but it does not
+turn the builder into an unprivileged account relative to the installed
+system. `hand_tree_to_builder` hands the build tree to `$BUILD_USER`,
+`builder_make` compiles the kernel and the patched `ifconfig` as that
+account, and root then installs those outputs as `/bsd` and `/sbin/ifconfig`.
+So `_awgbuild` supplies code that root executes, by design:
+
+- a probe directory that is **root- or `$BUILD_USER`-owned and not
+  group/other-writable** is trusted when root runs the `--help` probe
+  (`verify_go_tools` in `install.sh`, and the installed-tool check in
+  `--check`); anything else is probed as `_awgbuild` or refused, never run
+  as root;
+- anything `_awgbuild` can write to under the build tree or under
+  `/usr/obj` is reachable from the kernel it compiles;
+- `--allow-root-build` is the documented recovery escape hatch and compiles
+  as root instead, widening that surface;
+- a custom `AWG_BUILD_USER` is the operator's responsibility — the installer
+  never creates it.
+
+Treat the `_awgbuild` account and its directories like root-owned files: no
+group/other write, no shared login shell (`useradd -s /sbin/nologin
+_awgbuild`), and no other account allowed to write into them.
 
 ## Known limitations
 
@@ -87,7 +114,7 @@ and permission fixes above close the accidental paths, not the deliberate one.
 
 1. `sysctl kern.version` after `sysupgrade`: a new kernel replaces `bsd`, so
    the patched kernel must be reinstalled (see `docs/RUNBOOK-sysupgrade.md`).
-2. Keep `/etc/amnezia/*.conf` mode `0600` — it holds private keys.
+2. Keep `/etc/amnezia/amneziawg/*.conf` mode `0600` — it holds private keys.
 3. Prefer `Jc` ≤ 12 and `S1`–`S4` ≤ 1280; the driver now rejects anything
    above, but the values are also capped by the client implementation.
 4. Run `pf(4)` with a default-deny policy and allow only the AWG UDP port.
@@ -97,7 +124,9 @@ and permission fixes above close the accidental paths, not the deliberate one.
 ## Where the findings went
 
 Every entry in the table above has an id, a state and a regression test in
-[`docs/SECURITY-AUDIT.md`](docs/SECURITY-AUDIT.md). Two of the open rows are
+[`docs/SECURITY-AUDIT.md`](docs/SECURITY-AUDIT.md). The register's summary
+tally records no `open` rows; two rows the table marks **accepted** — the
+lock-free obfuscation reads and the legacy `H1`–`H4` collision policy — are
 analysed in [`docs/LOCKING.md`](docs/LOCKING.md). Rebuilding after a security
 update — the step operators get wrong — is in
 [`docs/RUNBOOK-security-updates.md`](docs/RUNBOOK-security-updates.md).

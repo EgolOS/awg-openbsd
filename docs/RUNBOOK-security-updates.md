@@ -69,6 +69,40 @@ public tree. Candidate releases do not become supported by compiling.
 7. After reboot verify build/source provenance, ABI and actual tunnel traffic.
    A source diff, build, boot and handshake are distinct evidence levels.
 
+## Custom kernel and syspatch
+
+`syspatch` describes the binary patch set recorded in `/var/syspatch`, not the
+contents of a custom AWG.MP kernel. On the awg-lab-01 OpenBSD 8.0 host, a
+custom AWG.MP kernel built from the 8.0 release `sys.tar.gz` had `syspatch -l`
+listing patches 001-035 as installed because `/var/syspatch` recorded them
+from an earlier GENERIC kernel, while the custom kernel build contained none
+of the kernel errata changes and `/usr/src/sys` held the vanilla release
+sources. `syspatch -c` listed the unapplied errata. Do not conclude a custom
+host is patched from `syspatch -l`, and do not run plain `syspatch` on a
+custom-kernel host and treat kernel patches as applied: kernel errata must be
+folded into the source tree before building AWG.MP, and userland binary
+patches must be handled separately. This subsection is procedure text, not a
+record that errata were installed by this document.
+
+Procedure:
+
+1. Obtain the official errata page for the exact release and the
+   signify-signed source patches (`.patch.sig`). Verify them with the release
+   key; keep the verified diff and its identity in the maintenance record.
+2. In the development repository, run
+   `awg-dev errata --tree /usr/src --check <dir-with-patch-sig-files>`
+   (development tool, private repository only) to classify the patches and
+   check the source-tree state.
+3. Apply kernel errata only through the documented source-patch route, using
+   `signify -Vep ... -m - | (cd /usr/src && patch -p0)` and the exact
+   per-patch instructions published by OpenBSD, then rebuild AWG.MP via
+   `install.sh` and reboot.
+4. Apply userland errata only from signature-verified `syspatch` binary
+   tarballs (or source builds). Never treat a plain `syspatch` run on a custom
+   kernel host as applying kernel errata.
+5. Record the applied errata ids, the errata set folded into the source tree
+   at build time, and the host results.
+
 ## Source identity after an erratum
 
 The 8.0 manifest pins base-release ifconfig. If an authenticated erratum changes

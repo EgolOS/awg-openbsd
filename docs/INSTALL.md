@@ -13,13 +13,13 @@ test VPS, and every limit is listed in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md).
 
 | Thing | Value |
 |---|---|
-| Documentation pin | public tag `v0.6.2.1` (native lab measurements 2026-12-22; the earlier field measurements came from `v0.5.0`, `21554c6`; §0.1 says what was re-measured) |
+| Documentation pin | public tag `v0.6.3` (hardening and fix release on the `v0.6.2.1` tree; native lab measurements 2026-12-22 carried from `v0.6.2.1`, installer root-probe host validation 2026-12-26; the earlier field measurements came from `v0.5.0`, `21554c6`; §0.1 says what was re-measured) |
 | Target OS | OpenBSD 8.0 amd64 (7.9 is compile-only history, not installer/runtime support) |
 | Installer | `install.sh` in the repository root |
 | Tunnel tools | `awg-quick`, `awg-config-gen`, `awg-setup` — Go binaries from `make go-build`; patched `ifconfig(8)`, optional `awgctl` |
-| What this tag repairs | `--all` completes (KI-01/KI-02/KI-03), the kernel and `awgctl` hardening, the Go tool parity gaps and the installer/documentation residuals listed in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md); `v0.6.2.1` adds the opt-in `awg-setup --detect-public-ip` public-address echo (KI-25) |
+| What this tag repairs | `--all` completes (KI-01/KI-02/KI-03), the kernel and `awgctl` hardening, the Go tool parity gaps and the installer/documentation residuals listed in [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md); `v0.6.2.1` adds the opt-in `awg-setup --detect-public-ip` public-address echo (KI-25); `v0.6.3` hardens the installer's root-execution probes, cleans the work dir on every exit and corrects the security documentation |
 
-### 0.1 What `v0.6.2.1` changed in the measurements on this page
+### 0.1 What `v0.6.3` changed in the measurements on this page
 
 The earlier field record was made at `v0.5.0`; the tunnel tools became Go
 binaries at `v0.6.0`; `v0.6.1` fixed IPv4 `/32` route syntax, dual-stack/NAT66
@@ -33,6 +33,14 @@ offers an opt-in fixed HTTPS echo for a NAT host whose only egress IPv4
 address is not global, and the exported tree carries its new helper. See
 [`RELEASE-NOTES-v0.6.2.1.md`](RELEASE-NOTES-v0.6.2.1.md) and
 [`RELEASE-NOTES-v0.6.2.md`](RELEASE-NOTES-v0.6.2.md) for the complete lists.
+`v0.6.3` is a hardening and fix release on that tree: the driver, `ifconfig`,
+`awgctl` and the three shipped Go tools are unchanged, while the installer's
+root-execution probes are hardened (root never executes an artefact from a
+directory an untrusted account can write; `--check` labels untrusted installed
+tools `(untrusted)` and skips them; work dirs are cleaned on every exit). Its
+host validation on OpenBSD 8.0 (2026-12-26) covered the five probe cases, the
+non-root `--go-tools` path and the H-08 regression probe with zero work-dir or
+log debris. See [`RELEASE-NOTES-v0.6.3.md`](RELEASE-NOTES-v0.6.3.md).
 
 So, at this tag:
 
@@ -81,13 +89,13 @@ Consequences you must carry with you:
    step: keep the console (§1.1) and the backup (§1.3), and do not read this
    page as a validation report for your machine.
 3. **Use the pinned tag.** Verify the tree before you run anything: on the
-   pinned tag (`git checkout --detach v0.6.2.1`, §1.4), `git rev-parse HEAD` must
-   equal the release commit in the `v0.6.2.1` row of
+   pinned tag (`git checkout --detach v0.6.3`, §1.4), `git rev-parse HEAD` must
+   equal the release commit in the `v0.6.3` row of
    [`RELEASE-PINS.md`](RELEASE-PINS.md), and `sha256 -C MANIFEST.sha256` must
    print every line `OK`. If you are on `main` instead, `main` carries
    documentation and pin commits after the tag: compare
-   `git rev-parse v0.6.2.1^{commit}` with that row and check that
-   `git diff --stat v0.6.2.1` touches only those docs/pins, because the release
+   `git rev-parse v0.6.3^{commit}` with that row and check that
+   `git diff --stat v0.6.3` touches only those docs/pins, because the release
    artifacts and their digests describe the tagged tree. A checkout that fails
    either check is not this release.
 4. **The archive on the release page** carries the same sources plus the three
@@ -236,12 +244,12 @@ the default branch. `git` is not in the base system:
 doas pkg_add git
 git clone https://github.com/EgolOS/awg-openbsd
 cd awg-openbsd
-git -c advice.detachedHead=false checkout --detach v0.6.2.1
+git -c advice.detachedHead=false checkout --detach v0.6.3
 ```
 
 The tag's commit object and the archive's `sha256` are recorded in
 [`RELEASE-PINS.md`](RELEASE-PINS.md), which is the table this page is checked
-against: on this detached tag, compare `git rev-parse HEAD` with the `v0.6.2.1`
+against: on this detached tag, compare `git rev-parse HEAD` with the `v0.6.3`
 release commit in that row. The row was added by the post-tag commit on `main`
 (the archive is built from the tagged tree, so its row cannot be inside it;
 `MAINTENANCE.md` §4 step 5), so `main`'s own HEAD may be that later docs/pin

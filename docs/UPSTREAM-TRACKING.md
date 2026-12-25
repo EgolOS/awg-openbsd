@@ -296,3 +296,40 @@ change by itself. When §4 moves the baseline, the re-vendored
 `src/kern_pledge.c.orig` + `src/kern_pledge.c` pair, the new
 `<release>.sha256` and a `sh generate-patch.sh` regeneration are the same
 commit: the gate fails until all three are refreshed.
+
+## 10. Errata register
+
+Reviewed 2026-12-25 against the OpenBSD 8.0 errata page and the
+signify-signed source patches. This is a review record, not a change to the
+driver. None of errata 036-043 modifies any file in
+`tools/upstream/8.0.sha256` or any `src/` driver file, so no rebase or
+adaptation is required for this set:
+
+| Erratum | Class | AWG-relevant | Files summary |
+| --- | --- | --- | --- |
+| 036_expat | userland | no | libexpat |
+| 037_syslogd | userland | no | syslogd |
+| 038_libcauth | userland | no | libc `authenticate.c` |
+| 039_ldapdauth | userland | no | ldapd authentication |
+| 040_smtpddns | userland | no | smtpd DNS |
+| 041_grepipex | kernel | no | `sys/net/if_gre.c` |
+| 042_ixlro | kernel | no | `sys/dev/pci/if_ix.c` |
+| 043_unbound1263 | userland | no | unbound 1.26.3 |
+
+Why they were checked: the manifest pins `net/if_wg.c`, `net/if_wg.h`,
+`net/wg_noise.c`, `net/wg_noise.h`, `net/wg_cookie.c`, `net/wg_cookie.h`,
+`crypto/blake2s.c`, `crypto/curve25519.c`, `crypto/chachapoly.c`,
+`crypto/chacha_private.h`, `sbin/ifconfig/ifconfig.c` and
+`kern/kern_pledge.c`; the changed paths above do not overlap the manifest or
+the vendored driver sources.
+
+Rules:
+
+- Re-review the official errata list each maintenance cycle and before every
+  release.
+- Stop and rebase/review per this document if any erratum changes
+  `net/if_wg.c`, `net/wg_noise.c`, `net/wg_cookie.c`, the crypto
+  dependencies, `sbin/ifconfig/ifconfig.c` or `kern/kern_pledge.c`.
+- The kernel-build baseline must record which errata set was folded into the
+  source tree before the build. `syspatch` state on the host is not a
+  substitute for that record; see `RUNBOOK-security-updates.md`.

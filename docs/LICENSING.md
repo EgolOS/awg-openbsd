@@ -4,9 +4,9 @@ One licence covers every file this tree ships: the ISC licence.
 
 The terms are the permission text in the top-level [`LICENSE`](../LICENSE),
 which also carries the copyright lines the licence covers — the fork's own
-lines first (two identities of the same maintainer — `Aigeus`, at the address
-`LICENSE` gives, and the GitHub account `EgolOS` at its noreply address), then
-the upstream contributors whose files this tree modifies (`Jason A. Donenfeld` and `Matt Dunwoodie`). Nothing in this
+line first (the GitHub account `EgolOS` at its noreply address), then the
+upstream contributors whose files this tree modifies (`Jason A. Donenfeld` and
+`Matt Dunwoodie`). Nothing in this
 tree is licensed under a second licence, and no file is carved out of the ISC
 terms.
 

@@ -6,6 +6,7 @@ rewritten (corrections go in the next release's notes). `docs/RELEASE-NOTES-<tag
 
 | tag | release commit | tree | archive sha256 (and byte size) | source pin | evidence directory |
 |---|---|---|---|---|---|
+| v0.6.3 | pending (recorded by the post-tag pin commit) | pending (recorded by the post-tag pin commit) | pending (recorded by the post-tag pin commit) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.3/PIN.txt (not shipped) |
 | v0.6.2.1 | fb9e4d912914ec39c51710dd307593d7d90ad40d | 71e4223eeafd8e107a537cc56c0a10da4d7f71ec | 646aae2c9f586355342edc52607e17949ce690d60c886befc00db8495e8b08da (6558155 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.2.1/PIN.txt (not shipped) |
 | v0.6.2 | 944e930d6d567cef976ea12687d008aae9ed670e | 1e05124490a372e58faa7c18e3d9f44d95ad3b46 | 0bb4048e90db3f264f799880feedd1e98f0e257102577792eff13b96a900b005 (5061218 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.2/PIN.txt (not shipped) |
 | v0.6.1 | 817bddc2f4e8160bc168aed3883b48ea5048b431 | 225870556b6c29f98247fea6a713225ef7c45217 | bc0f8cbfc524fe31d733b607fece6f738f94380ee213e91351683725d8e2cd9c (4978603 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.1/PIN.txt (not shipped) |
@@ -19,7 +20,9 @@ Rows are added at tag time. A published row is never rewritten; corrections appe
 in the next release's notes. `docs/RELEASE-NOTES-<tag>.md` §"Acceptance pins"
 remains the authority for the gates of that release.
 
-`v0.6.2.1` was tagged at the release commit in its row; by design that row was
+`v0.6.3` follows the same pattern: it was tagged at its release commit and its
+row was added by the post-tag pin commit. `v0.6.2.1` was tagged at the release
+commit in its row; by design that row was
 added by the commit after the tag, because the archive is built from the tagged
 tree and cannot describe itself. The same holds for `v0.6.2` and `v0.6.1`:
 each tag was created at its release commit and its row added post-tag.
@@ -30,8 +33,8 @@ renumbered and their trees rewritten in the same pass, so extracting them
 today does not reproduce those digests: the rows are kept as history, not as a
 claim one can re-run.
 
-**Tags `v0.6.1`, `v0.6.2` and `v0.6.2.1` are published in this repository.**
-`git ls-remote --tags` on `EgolOS/awg-openbsd` lists those three; the `v0.6.0`, `v0.5.1`, `v0.5.0` and
+**Tags `v0.6.1`, `v0.6.2`, `v0.6.2.1` and `v0.6.3` are published in this repository.**
+`git ls-remote --tags` on `EgolOS/awg-openbsd` lists those four; the `v0.6.0`, `v0.5.1`, `v0.5.0` and
 `v0.5.0-rc*` rows record the private development history and are not tags a
 reader can check out from the public repository. The tags that do resolve are
 the ones `git tag -l` lists; the older notes and rows are kept because they

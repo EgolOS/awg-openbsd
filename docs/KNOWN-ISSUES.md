@@ -1,7 +1,7 @@
 # Known issues and limitations
 
 The consolidated public list of open defects, documentation gaps and untested
-areas, as of the published `v0.6.2.1` release (2026-12-22). Each entry states what
+areas, as of the published `v0.6.3` release (2026-12-26). Each entry states what
 was observed, how much it hurts, whether a workaround exists, and what would
 close it.
 
@@ -14,16 +14,17 @@ as a trigger, a reproduction recipe or an internal mechanism.
 
 | Handle | Revision | Standing |
 |---|---|---|
-| Published release | tag `v0.6.2.1`, release commit `fb9e4d9`, `main` (plus post-tag doc/pin commits) | the latest stable tree; **open** below means open here |
-| `v0.6.2` line | tag `v0.6.2`, commit `944e930` | the previous published release; its fixes are carried forward in `v0.6.2.1` |
-| `v0.6.1` line | tag `v0.6.1`, commit `817bddc` | the earlier published release; its fixes are carried forward in `v0.6.2` and `v0.6.2.1` |
+| Published release | tag `v0.6.3`, release commit recorded in [`RELEASE-PINS.md`](RELEASE-PINS.md), `main` (plus post-tag doc/pin commits) | the latest stable tree; **open** below means open here |
+| `v0.6.2.1` line | tag `v0.6.2.1`, commit `fb9e4d9` | the previous published release; its fixes are carried forward in `v0.6.3` |
+| `v0.6.2` line | tag `v0.6.2`, commit `944e930` | the earlier published release; its fixes are carried forward in `v0.6.2.1` and `v0.6.3` |
+| `v0.6.1` line | tag `v0.6.1`, commit `817bddc` | the earlier published release; its fixes are carried forward in `v0.6.2`, `v0.6.2.1` and `v0.6.3` |
 | `v0.5.0` line | tag `v0.5.0`, commit `21554c6` | the earlier published release; repairs recorded in the 2026-12-04 acceptance build are carried forward |
 | 2026-12-04 acceptance runtime | commit `f8103da`, which is in this history | `v0.4.0` plus the KI-01/KI-02/KI-03 repairs; its clean native installation is in the record, and `v0.5.0` carries those repairs |
 | 2026-12-03 field revision | the revision named in `docs/evidence/2026-12-03-netcup/` §2 | built on `v0.3.0` plus local repairs; not published; one mobile client on one VPS |
 
 Where a row says *repaired*, the fix is carried from the `v0.5.0` line (the
-2026-12-04 acceptance candidate) and is present in `v0.6.1`, `v0.6.2` and
-`v0.6.2.1`; only the older `v0.4.0` tag lacks it. Where it says *fixed in
+2026-12-04 acceptance candidate) and is present in `v0.6.1`, `v0.6.2`,
+`v0.6.2.1` and `v0.6.3`; only the older `v0.4.0` tag lacks it. Where it says *fixed in
 `v0.4.0`* or *fixed in `v0.6.1`*, that historical tag carries the closing
 change and later releases carry it forward.
 
@@ -41,10 +42,10 @@ systems or from one test VPS.
 
 | Status | Meaning |
 |---|---|
-| **open** | present in the published `v0.6.2.1`, no published fix |
-| **fixed in `v0.6.1`** | repaired in that historical tag; carried forward in `v0.6.2` and `v0.6.2.1` |
+| **open** | present in the published `v0.6.3`, no published fix |
+| **fixed in `v0.6.1`** | repaired in that historical tag; carried forward in `v0.6.2`, `v0.6.2.1` and `v0.6.3` |
 | **fixed in `v0.4.0`** | repaired in that historical tag |
-| **repaired** | repaired in the `v0.5.0` line (the 2026-12-04 acceptance build) and carried in `v0.6.1`, `v0.6.2` and `v0.6.2.1`; still open in `v0.4.0` |
+| **repaired** | repaired in the `v0.5.0` line (the 2026-12-04 acceptance build) and carried in `v0.6.1`, `v0.6.2`, `v0.6.2.1` and `v0.6.3`; still open in `v0.4.0` |
 | **documented** | behaviour is intended or accepted; the page now says so |
 | **fixed** | closed, with the closing change named |
 | **not run** | no evidence either way — a coverage gap, not a pass |
@@ -80,6 +81,7 @@ systems or from one test VPS.
 | [KI-25](#ki-25) | low | fixed | A host behind NAT cannot detect its public IPv4 from its interfaces; the wizard asks for `--endpoint` unless the opt-in `--detect-public-ip` echo is requested |
 | [KI-26](#ki-26) | low | documented | `awg-setup` asks for endpoint and egress on a stock host, then refuses without using either answer |
 | [KI-27](#ki-27) | low | documented | A `!awg-quick up` line in a `hostname.if` file puts the tunnel on the next free interface (`awg1`), not the one the file names; the file also defeats an `/etc/rc.local` line for that interface |
+| [KI-28](#ki-28) | medium | documented; procedure + `awg-dev errata` check | `syspatch -l` can report kernel errata as installed on a custom AWG.MP host although the custom kernel contains none of them |
 | — | — | not run | Everything under [Not run](#not-run) below |
 
 ## Open defects
@@ -468,6 +470,13 @@ manual checksum step, not build inputs; nothing in the tree reads them.
 
 *Closed by:* deleting the four files. A tree at `v0.4.0` still contains them.
 
+*A second batch found on 2026-12-25:* 24 tracked files whose names end in
+`.tmp.retire` (`docs/RELEASE-NOTES-v0.5.0.md:194.tmp.retire` and siblings under
+`docs/` and `reports/`, all zero bytes, none read by any script or test) were
+left by the same kind of editing scratch and were missed because the manifest
+excludes `.tmp.` names and this suffix is different. They are deleted, and
+`.gitignore` now ignores `*.tmp.retire`.
+
 ## Finding from the review of the direct-install candidate (2026-12-04)
 
 This one came from the code review of the candidate, not from the guest run above
@@ -649,9 +658,12 @@ echo address, was declined with `n` (exit **1**), and left
 `/var/db/awg-setup` absent; flag off refused with exit **2** naming
 `--endpoint`; with outbound TCP/443 blocked by lab PF the echo failed
 with `failed (connection failed)` mid-plan and exit **2** before any write
-(`evidence/2026-12-22-ki25-native/REPORT.md`). The 2-second deadline is
-covered by the adapter unit test with a stalled transport; the native
-blocked run observed the connection-failure class in 0.96 s.
+(`evidence/2026-12-22-ki25-native/REPORT.md`). A fourth native run with the
+fixed host mapped to `127.0.0.1` and a listener accepting TCP without
+answering TLS produced `failed (request timed out after 2s)` in `time`
+real 2.52 s, exit **2**, with the state root still absent; the 2-second
+deadline is therefore measured natively as well as covered by the adapter
+unit test with a stalled transport.
 The positive public-address path and the flag-off NAT refusal were already
 measured natively at the accepted pins: `evidence/native-fp33-installed/report.md`
 M2 recorded
@@ -759,6 +771,41 @@ interface; the installer is not involved; and nothing in this tree ships a boot
 hook. The finding is a property of the OpenBSD construction meeting this tool's
 allocation rule; the rule itself (lowest free `awgN`, never adopt) is
 deliberate.
+
+### KI-28
+
+**`syspatch -l` reports kernel errata as installed on a custom AWG.MP host
+although the custom kernel does not contain them.**
+**Severity:** medium · **Status:** documented; procedure + `awg-dev errata` check
+
+On the awg-lab-01 OpenBSD 8.0 host, a custom AWG.MP kernel was built from the
+8.0 release `sys.tar.gz`. `syspatch -l` listed patches 001-035 as installed
+because `/var/syspatch` recorded them from an earlier GENERIC kernel, while
+the custom kernel build contained none of the kernel errata changes and
+`/usr/src/sys` held the vanilla release sources. `syspatch -c` listed the
+unapplied errata. Reading the installed list as proof that the custom kernel
+is patched is therefore wrong; the installer does not apply errata and
+`syspatch` is not changed by this entry.
+
+*Why:* `syspatch` records and applies binary patches against the stock
+GENERIC system independently of what a custom kernel was built from in
+`/usr/src/sys`. A subsequent custom build from an unpatched source tree lacks
+the kernel errata even when the record lists them.
+
+*What to do:* do not conclude a custom host is patched from `syspatch -l`.
+Fold kernel errata into the source tree before building AWG.MP; apply kernel
+errata only through the signature-verified source-patch route, rebuild via
+`install.sh` and reboot, and handle userland errata separately from
+signature-verified `syspatch` binary tarballs or source builds. Follow the
+`Custom kernel and syspatch` procedure in
+[`RUNBOOK-security-updates.md`](RUNBOOK-security-updates.md) and record the
+applied errata ids and host results.
+
+*What the repo provides:* the 8.0 errata review register in
+[`UPSTREAM-TRACKING.md`](UPSTREAM-TRACKING.md) and the procedure above,
+including `awg-dev errata --tree /usr/src --check
+<dir-with-patch-sig-files>` in the development repository (private). The
+installer does not apply errata and `syspatch` is not changed.
 
 ## Standing limitations
 

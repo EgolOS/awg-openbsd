@@ -131,10 +131,17 @@ RELINK_PUBLISH_STATE=none
 # exists: on a VPS / is small and /tmp lives on it.
 LOGFILE=$(mktemp "${TMPDIR:-/tmp}/awg-install-log.XXXXXX") || { echo "mktemp failed" >&2; exit 1; }
 chmod 600 "$LOGFILE"
-if [ -d /usr/src ] && [ -w /usr/src ]; then
-    WORK=$(mktemp -d /usr/src/.awg-install.XXXXXX) || exit 1
-else
-    WORK=$(mktemp -d "${TMPDIR:-/tmp}/awg-install-work.XXXXXX") || exit 1
+# WORK is overridable (tests point it at a scratch dir). Install-sh creates it
+# only when not already set, so test-managed directories survive the run; only
+# install-sh-created WORK is cleaned up on success (E-17).
+WORK_CREATED=no
+if [ -z "$WORK" ]; then
+    if [ -d "$AWG_SRC_PARENT" ] && [ -w "$AWG_SRC_PARENT" ]; then
+        WORK=$(mktemp -d "$AWG_SRC_PARENT/.awg-install.XXXXXX") || exit 1
+    else
+        WORK=$(mktemp -d "${TMPDIR:-/tmp}/awg-install-work.XXXXXX") || exit 1
+    fi
+    WORK_CREATED=yes
 fi
 # R6-N5: the staged header lives in a private directory created *after*
 # mktemp, in the <net/…> layout the sources include. R5 expanded the path
@@ -340,6 +347,17 @@ finish() {
         [ "$rc" -eq 0 ] && rc=3
     fi
     release_lock || { [ "$rc" -ne 0 ] || rc=3; }
+    # E-17/E-18: only install-sh-created WORK is removed. Remove on every
+    # exit (success and failure) so a successful --all/--tools-only/--
+    # kernel-only run does not accumulate ~300 MB of tarballs plus extracted
+    # staging under /usr/src per run. On success tests expect WORK content
+    # to remain readable until this point — the rm happens after release_lock
+    # and before exit, so staged asserts that ran earlier still hold. rc is
+    # already saved; rm must not clobber it.
+    if [ "$WORK_CREATED" = yes ] && [ -d "$WORK" ]; then
+        rm -rf "$WORK" 2>/dev/null || true
+    fi
+    # LOGFILE kept on all exits — tests and die messages reference it.
     exit "$rc"
 }
 
@@ -687,7 +705,14 @@ builder_can_write() {   # builder_can_write <existing dir>
     local dir=$1
     resolve_build_user
     [ -d "$dir" ] || return 1
-    builder_run "$dir" "test -w ." >/dev/null 2>&1
+    # Check ancestor traversal as the builder by absolute path — a directory
+    # whose parent the builder cannot traverse is not writable even if its own
+    # mode allows it (H-03 case 4). builder_run cds to $dir as root, so the
+    # traversal check must use an absolute path before the cd.
+    if ! AWG_CHECK_PATH="$dir" builder_run / 'test -x "$AWG_CHECK_PATH"'; then
+        return 1
+    fi
+    builder_run "$dir" 'test -w .' >/dev/null 2>&1
 }
 
 # F2: stock OpenBSD 8.0 ships /usr/obj as build:wobj 0770, so the documented
@@ -820,12 +845,49 @@ go_artifact_source() {
 # All three Go tools now also accept --version, but the installer continues to
 # probe with --help, the interface every shipped tool has always offered.
 verify_go_tools() {
-    local name out rc first
+    local name out rc owner mode perm gw ow trusted_dir
+    # H-03: root never directly executes an unverified artefact from a
+    # directory an untrusted account can write. Trusted means root- or
+    # $BUILD_USER-owned AND not group/other-writable (same rule as
+    # tree_trust for $SRCDIR/$IFCFG_SRC). Otherwise probe via builder_run
+    # as _awgbuild so root never executes user-controlled code. Non-root
+    # callers probe directly as themselves — H-03 does not apply (no root
+    # privilege to escalate), and --go-tools is explicitly root-free.
+    # resolve_build_user only matters when root will escalate to _awgbuild;
+    # a non-root caller never reaches builder_run, so gating here preserves
+    # the root-free --go-tools path on hosts without _awgbuild (E-10).
+    [ "$(id -u)" -eq 0 ] && resolve_build_user
     for name in $AWG_TOOLS; do
         rc=0
-        out=$("$AWG_ARTIFACT_DIR/$name" --help 2>&1) || rc=$?
-        [ "$rc" -eq 0 ] \
-            || die "$AWG_ARTIFACT_DIR/$name --help exited $rc (output: ${out:-none}) — the Go tool does not run on this host"
+        owner=$(stat -f '%Su' "$AWG_ARTIFACT_DIR" 2>/dev/null) || owner=""
+        [ -n "$owner" ] || owner=__unowned__
+        mode=$(stat -f '%Sp' "$AWG_ARTIFACT_DIR" 2>/dev/null) || mode=""
+        trusted_dir=0
+        if { [ "$owner" = root ] || [ "$owner" = "$BUILD_USER" ]; }; then
+            perm=${mode#?}
+            gw=$(printf '%s' "$perm" | cut -c5)
+            ow=$(printf '%s' "$perm" | cut -c9)
+            if [ "$gw" != w ] && [ "$ow" != w ]; then
+                trusted_dir=1
+            fi
+        fi
+        if [ "$(id -u)" -eq 0 ] && [ "$trusted_dir" -eq 0 ]; then
+            # Untrusted artefact dir: create the build user if missing, prove
+            # the build user can traverse to the directory, then probe as
+            # _awgbuild — never as root. Fail closed: no $WORK-copy fallback
+            # that would end with root executing an attacker-controlled ELF.
+            ensure_build_user
+            if ! AWG_CHECK_PATH="$AWG_ARTIFACT_DIR" builder_run / 'test -x "$AWG_CHECK_PATH"'; then
+                die "build user $BUILD_USER cannot traverse $AWG_ARTIFACT_DIR — fix parent permissions or set AWG_GO_BINARIES to a traversable directory"
+            fi
+            out=$(AWG_CHECK_PATH="$AWG_ARTIFACT_DIR/$name" builder_run / '"$AWG_CHECK_PATH" --help' 2>&1) || rc=$?
+            [ "$rc" -eq 0 ] \
+                || die "$AWG_ARTIFACT_DIR/$name --help exited $rc (output: ${out:-none}) — the Go tool does not run on this host"
+        else
+            out=$("$AWG_ARTIFACT_DIR/$name" --help 2>&1) || rc=$?
+            [ "$rc" -eq 0 ] \
+                || die "$AWG_ARTIFACT_DIR/$name --help exited $rc (output: ${out:-none}) — the Go tool does not run on this host"
+        fi
         first=$(printf '%s\n' "$out" | head -1)
         log "$name --help: ${first:-<no output>}"
     done
@@ -2950,12 +3012,40 @@ check_plan() {
     # installed, and on a host with no build/ left it is the interesting one
     # (review L2).
     ilist=""; imiss=""
+    # E-13: resolve the build user here when root (same gating as
+    # verify_go_tools) so _awgbuild-owned $AWG_LOCAL_SBIN is trusted in
+    # --check as it is in --go-tools; non-root --check never reaches
+    # builder_run, so no account is created off-root.
+    [ "$(id -u)" -eq 0 ] && resolve_build_user
     for t in $AWG_TOOLS; do
         ipath=$(tool_path "$t")
-        if [ -x "$ipath" ] && "$ipath" --help >/dev/null 2>&1; then
-            ilist="$ilist $t"
-        elif [ -x "$ipath" ]; then
-            imiss="$imiss ${t}(unusable)"
+        if [ -x "$ipath" ]; then
+            # E-12: root never directly executes an installed tool from a
+            # directory an untrusted account can write — same shape as H-03
+            # in verify_go_tools. AWG_LOCAL_SBIN is overridable, so a
+            # user-owned scratch dir can put a binary root executes as uid 0.
+            local idir owner mode perm gw ow trusted_dir
+            idir=$(dirname "$ipath")
+            owner=$(stat -f '%Su' "$idir" 2>/dev/null) || owner=""
+            mode=$(stat -f '%Sp' "$idir" 2>/dev/null) || mode=""
+            trusted_dir=0
+            if [ "$owner" = root ] || { [ -n "$BUILD_USER" ] && [ "$owner" = "$BUILD_USER" ]; }; then
+                perm=${mode#?}
+                gw=$(printf '%s' "$perm" | cut -c5)
+                ow=$(printf '%s' "$perm" | cut -c9)
+                if [ "$gw" != w ] && [ "$ow" != w ]; then
+                    trusted_dir=1
+                fi
+            fi
+            if [ "$trusted_dir" -eq 1 ] && "$ipath" --help >/dev/null 2>&1; then
+                ilist="$ilist $t"
+            elif [ "$trusted_dir" -eq 1 ]; then
+                imiss="$imiss ${t}(unusable)"
+            elif [ -x "$ipath" ]; then
+                imiss="$imiss ${t}(untrusted)"
+            else
+                imiss="$imiss $t"
+            fi
         else
             imiss="$imiss $t"
         fi
@@ -3432,7 +3522,14 @@ done
 # into a scratch directory as an ordinary account. The EXIT trap is dropped for
 # the same reason — finish() verifies /bsd, which this mode never touches.
 if [ "$MODE" = go-tools ]; then
-    trap - EXIT
+    # E-17: finish() verifies /bsd (this mode never touches it), so drop its
+    # trap and install a narrow WORK-only cleanup that runs on both exit 0
+    # and die(). Test-managed WORK dirs (set via env) survive; only
+    # install-sh-created WORK is cleaned.
+    cleanup_go_tools_work() {
+        [ "$WORK_CREATED" = yes ] && [ -d "$WORK" ] && rm -rf "$WORK" 2>/dev/null || true
+    }
+    trap cleanup_go_tools_work EXIT
     : > "$LOGFILE"
     install_go_tools_deprecated
     echo ""

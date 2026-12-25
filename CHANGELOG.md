@@ -8,6 +8,49 @@ tested as a unit.
 Findings are numbered (`AWG-0xx`) and tracked with state and regression test in
 [`docs/SECURITY-AUDIT.md`](docs/SECURITY-AUDIT.md).
 
+## [v0.6.3] — 2026-12-26
+
+Hardening and fix release on the `v0.6.2.1` tree. Release notes are in
+[`docs/RELEASE-NOTES-v0.6.3.md`](docs/RELEASE-NOTES-v0.6.3.md).
+
+- **Installer root-execution hardening (H-03, E-09, E-10, E-12, E-13, E-17,
+  E-18).** Root no longer executes a binary from a directory an untrusted
+  account can write. `verify_go_tools()` applies the `tree_trust` rule (owner
+  root or `$BUILD_USER`, not group/other-writable) to the artefact directory;
+  an untrusted directory is probed only through `builder_run` as `_awgbuild`
+  after an absolute-path traversal check, and the non-root `--go-tools` path
+  probes directly as the caller. `builder_can_write()` and `check_plan()` use
+  the same absolute-path traversal and owner+mode checks; `check_plan()` marks
+  untrusted installed tools `(untrusted)` and skips them instead of executing
+  them as root. `resolve_build_user` runs only as root, and `AWG_CHECK_PATH`
+  reaches the `su -m` child. Install-sh-created `WORK` dirs are cleaned on
+  every exit (the `--go-tools` path and `finish()`), and `WORK` honours
+  `AWG_SRC_PARENT` (F-01), so `--check` and failed runs leave no work dirs.
+- **Host-validated probe trust matrix.** The five probe cases (root-owned 755,
+  root-owned 777, builder-owned 755, untrusted dir under a 0700 parent, and a
+  third-party 0700 dir) were exercised on OpenBSD 8.0 as root, the non-root
+  `--go-tools` path was exercised without `_awgbuild`, and the new
+  root-optional H-08 regression test (`tests/install/probe-trust-root.sh`)
+  passed with zero work-dir or log debris.
+- **CI hardening (H-02, H-07).** The development workflow pins
+  `actions/setup-go` to the release SHA with `go-version-file: go.mod` in
+  every Go-running job, and a guard test refuses a mangled token expression or
+  an unpinned setup-go step in `ci.yml`.
+- **Fixture routes (E-01).** `awgctl-fixture-test.sh` scopes its route file to
+  the per-run work dir instead of a fixed `/tmp` path.
+- **Documentation fixes (N-03, N-04, E-19, F-05).** `SECURITY.md` names the
+  real config path (`/etc/amnezia/amneziawg/*.conf`), stops calling accepted
+  register rows open, documents the builder account's root-code-supplier role,
+  and the register tally now matches the audited entries (AWG-020 is
+  `accepted`; fixed 33 / accepted 5 / rejected 2). The 24 empty `.tmp.retire`
+  files are removed and `.gitignore` ignores the pattern.
+- **8.0 errata 036-043 review and custom-kernel `syspatch` hazard.** Added the
+  `UPSTREAM-TRACKING.md` errata register (none of 036-043 touches the driver
+  manifest or `src/` sources), the `RUNBOOK-security-updates.md` procedure for
+  folding kernel errata into the source tree before building AWG.MP while
+  handling userland errata separately, and KI-28 recording that `syspatch -l`
+  can report kernel errata as installed on a custom-kernel host.
+
 ## [v0.6.2.1] — 2026-12-22
 
 Patch release on the `v0.6.2` tree. Release notes are in

@@ -29,4 +29,4 @@ warning. Start with the task you want to do:
 | Understand the driver and its locking | [Architecture](ARCHITECTURE.md) · [Locking](LOCKING.md) |
 | Read `awg-quick` as a specification | [`awg-quick` spec](AWG-QUICK-SPEC.md) |
 | Maintain the fork against OpenBSD releases | [Maintenance](MAINTENANCE.md) · [Upstream tracking](UPSTREAM-TRACKING.md) |
-| Read the security audit and the current release notes | [Security audit](SECURITY-AUDIT.md) · [v0.6.2.1 notes](RELEASE-NOTES-v0.6.2.1.md) · [Changelog](../CHANGELOG.md) |
+| Read the security audit and the current release notes | [Security audit](SECURITY-AUDIT.md) · [v0.6.3 notes](RELEASE-NOTES-v0.6.3.md) · [Changelog](../CHANGELOG.md) |

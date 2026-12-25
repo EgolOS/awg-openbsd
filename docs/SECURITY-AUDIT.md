@@ -47,8 +47,7 @@ accepted E2 work; `make check` re-ran green there (rc=0, 138 tests, 1 skipped
 — `evidence/e2-docs/e2docs-base-make-check.log`; the E1 integration report
 `reports/E1-CTO-integration.md` records the earlier `0e557e1` run at 130
 tests). Register states moved in this cycle:
-**AWG-020** fixed (junk-triple snapshot + 1500 bound, `083e0d9`; native
-runtime not tested), **AWG-037** rejected (scalar/ABI claim; native ABI not
+**AWG-020** accepted (junk-triple snapshot + 1500 bound, `083e0d9`; native runtime not tested — the lock-free read remains, so this is an accepted limitation, not a fix), **AWG-037** rejected (scalar/ABI claim; native ABI not
 tested), **AWG-039** fixed-unverified (`su -m`; native `su(1)` not tested),
 **AWG-041** fixed-verified on Linux (in-run takeover refused; native lock
 paths not tested). **AWG-014/029** were carried as deferred release blockers at
@@ -75,9 +74,9 @@ soak, coverage-guided fuzzing or performance result is claimed.
 | critical | 0 | 0 | 0 | 0 | 0 |
 | high | 7 | 0 | 1 | 1 | 9 |
 | medium | 12 | 0 | 0 | 0 | 12 |
-| low | 13 | 0 | 2 | 1 | 16 |
+| low | 12 | 0 | 3 | 1 | 16 |
 | info | 2 | 0 | 1 | 0 | 3 |
-| **total** | **34** | **0** | **4** | **2** | **40** |
+| **total** | **33** | **0** | **5** | **2** | **40** |
 
 Totals are the register entries AWG-001..041 (40 entries; AWG-036 is a family
 reference cited from AWG-037, not an entry of its own). The fixed column
@@ -410,7 +409,7 @@ as deferred blockers at that time; both are fixed in Open items below.
   (F-B4), `run-1/REPORT.md`
 
 ### AWG-020 — Obfuscation fields read lock-free: torn 32-bit range, half-old HPK
-- Severity: low · State: fixed (2026-11-10, `083e0d9`: junk triple snapshotted once, `pktlen` bounded to `buf[1500]`; native runtime NOT TESTED) · Confidence: confirmed (worst case quantified)
+- Severity: low · State: accepted (2026-11-10, `083e0d9`: junk triple snapshotted once, `pktlen` bounded to `buf[1500]`; native runtime NOT TESTED — lock-free read remains, so this is an accepted limitation) · Confidence: confirmed (worst case quantified)
 - Surface: remote, unauthenticated datagram racing a `SIOCSAWG`
 - Affected: all commits through `90147e3`
 - Root cause: `src/if_awg.c:2726-2739` copies `h1..h4` as two 32-bit words each and the 32-byte

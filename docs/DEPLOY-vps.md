@@ -76,7 +76,7 @@ running kernel and is a separate check.
 
 ## 3. Build and install
 
-Follow [`INSTALL.md`](INSTALL.md) §1.4 for the pinned `v0.6.2.1` checkout, then
+Follow [`INSTALL.md`](INSTALL.md) §1.4 for the pinned `v0.6.3` checkout, then
 §2–§4: create the `_awgbuild` account, run `doas sh install.sh --check`, then
 `--tools-only` followed by `--kernel-only`, and reboot. `git` is the only package
 you install by hand. Older pins had their own behaviour and are kept here as

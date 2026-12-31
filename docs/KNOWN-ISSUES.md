@@ -14,14 +14,14 @@ as a trigger, a reproduction recipe or an internal mechanism.
 
 | Handle | Revision | Standing |
 |---|---|---|
-| Published release | tag `v0.6.5`, release commit recorded in `RELEASE-PINS.md` by the post-tag commit, `main` (plus post-tag doc/pin commits) | the latest stable tree; **open** below means open here |
+| Published release | tag `v0.6.5`, release commit `f70102e63faffc22de12ae8f461bcf7a78d815d3` (root commit; public history reset), `main` (plus the post-tag pin commit) | the latest stable tree; **open** below means open here |
 | `v0.6.4` line — history | tag `v0.6.4`, commit `ecf03b6` — removed in the 2026-12-31 public history reset | history, not check-out-able; its fixes are carried forward in `v0.6.5` |
 | `v0.6.3` line — history | tag `v0.6.3`, commit `448a949` — removed in the 2026-12-31 public history reset | history, not check-out-able; its fixes are carried forward in `v0.6.4` and `v0.6.5` |
 | `v0.6.2.1` line — history | tag `v0.6.2.1`, commit `fb9e4d9` — removed in the 2026-12-31 public history reset | history, not check-out-able; its fixes are carried forward in `v0.6.3`–`v0.6.5` |
 | `v0.6.2` line — history | tag `v0.6.2`, commit `944e930` — removed in the 2026-12-31 public history reset | history, not check-out-able; its fixes are carried forward in `v0.6.2.1`–`v0.6.5` |
 | `v0.6.1` line — history | tag `v0.6.1`, commit `817bddc` — removed in the 2026-12-31 public history reset | history, not check-out-able; its fixes are carried forward in `v0.6.2`–`v0.6.5` |
 | `v0.5.0` line — history | tag `v0.5.0`, commit `21554c6` — not a tag in this repository | history, not check-out-able; repairs recorded in the 2026-12-04 acceptance build are carried forward |
-| 2026-12-04 acceptance runtime | commit `f8103da`, which is in this history | `v0.4.0` plus the KI-01/KI-02/KI-03 repairs; its clean native installation is in the record, and `v0.5.0` carries those repairs |
+| 2026-12-04 acceptance runtime | commit `f8103da`, recorded in the development repository (not in this reset public history) | `v0.4.0` plus the KI-01/KI-02/KI-03 repairs; its clean native installation is in the record, and `v0.5.0` carries those repairs |
 | 2026-12-03 field revision | recorded in the development repository (not shipped) | built on `v0.3.0` plus local repairs; not published; one mobile client on one VPS |
 
 Where a row says *repaired*, the fix is carried from the `v0.5.0` line (the

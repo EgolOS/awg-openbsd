@@ -6,6 +6,7 @@ rewritten (corrections go in the next release's notes). `docs/RELEASE-NOTES-<tag
 
 | tag | release commit | tree | archive sha256 (and byte size) | source pin | evidence directory |
 |---|---|---|---|---|---|
+| v0.6.5 | f70102e63faffc22de12ae8f461bcf7a78d815d3 | 4640b93536a3597945c01766f0a0ea1ef66a30ef | b0f168b8d47911fca199f8cc1202ee8a37c11c8e31b1908d3b709cb8df915511 (6614323 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.5/PIN.txt (not shipped) |
 | v0.6.4 | ecf03b6e07946634798fd9a364a82d4a2c5278e2 | e7e97dd502c4ea31f42ece7e27548d25d352cc21 | 7e68756e9b8c2ec226b10882b7f1055f92cf17208a5080eb253324ab44e2bd55 (6576015 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.4/PIN.txt (not shipped) |
 | v0.6.3 | 448a949329408d24523eede872ee4074036c73f0 | 4a4b382cb24afa9ed796c48068189bb22334f1c6 | 3d48d99e8c4443341d381b240292c66a730cc4ed0a8a00c188ef5a0c8cdc8499 (6567420 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.3/PIN.txt (not shipped) |
 | v0.6.2.1 | fb9e4d912914ec39c51710dd307593d7d90ad40d | 71e4223eeafd8e107a537cc56c0a10da4d7f71ec | 646aae2c9f586355342edc52607e17949ce690d60c886befc00db8495e8b08da (6558155 bytes) | 79f9ad38ddb340698c6ac8e51a133eccb2751b4d | evidence/release/v0.6.2.1/PIN.txt (not shipped) |
@@ -35,8 +36,9 @@ renumbered and their trees rewritten in the same pass, so extracting them
 today does not reproduce those digests: the rows are kept as history, not as a
 claim one can re-run.
 
-`v0.6.5` was tagged at its release commit and its row is added by the post-tag
-pin commit; that row is not in this tree.
+`v0.6.5` was tagged at its release commit and its row was added by the post-tag
+pin commit (this tree): the archive is built from the tagged tree and cannot
+describe itself.
 
 `v0.6.5` is the published tag after the 2026-12-31 public history reset. The
 earlier public tags (`v0.6.1`, `v0.6.2`, `v0.6.2.1`, `v0.6.3`, `v0.6.4`) were

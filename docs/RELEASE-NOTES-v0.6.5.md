@@ -154,10 +154,21 @@ kept as history and are not check-out-able.
 
 ## Acceptance pins
 
-This is the pre-tag release commit. The tag commit and tree, the archive sha256
-and size, and the manifest counts are recorded in
-[`RELEASE-PINS.md`](RELEASE-PINS.md) by the post-tag commit: the archive is built
-from the tagged tree and cannot describe itself.
+- **Tag:** `v0.6.5` → commit
+  `f70102e63faffc22de12ae8f461bcf7a78d815d3`, tree
+  `4640b93536a3597945c01766f0a0ea1ef66a30ef` (root commit after the public
+  history reset).
+- **Archive:** sha256
+  `b0f168b8d47911fca199f8cc1202ee8a37c11c8e31b1908d3b709cb8df915511`
+  (6 614 323 bytes), built from the tagged tree by
+  `tools/create-release-archive.sh`; two builds are byte-identical; every
+  staged tool reports `ELF 64-bit LSB executable, x86-64, version 1 (OpenBSD)`.
+- **Manifest:** `MANIFEST.sha256` in the tag lists 103 source files;
+  the archive manifest lists 106 files (those 103 rows plus the three
+  `build/` binaries).
+- **Recorded in:** [`RELEASE-PINS.md`](RELEASE-PINS.md), by the post-tag commit
+  — the archive is built from the tagged tree, so the row cannot be inside the
+  archive it describes.
 
 ## Install
 
